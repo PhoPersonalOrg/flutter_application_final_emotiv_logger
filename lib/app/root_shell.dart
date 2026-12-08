@@ -16,6 +16,15 @@ class RootShell extends ConsumerStatefulWidget {
 class _RootShellState extends ConsumerState<RootShell> {
   int _index = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    // Ensure the disconnect-alert coordinator is alive for the app lifetime.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(backgroundDisconnectAlertProvider);
+    });
+  }
+
   void _select(int i) {
     setState(() => _index = i);
     if (i == 1) {
@@ -25,6 +34,8 @@ class _RootShellState extends ConsumerState<RootShell> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep the provider watched so it is not disposed while the shell lives.
+    ref.watch(backgroundDisconnectAlertProvider);
     return Scaffold(
       body: IndexedStack(
         index: _index,
