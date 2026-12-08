@@ -37,6 +37,8 @@ class DesktopTrayController with WindowListener, TrayListener {
   bool _initialized = false;
   AcquisitionSession? _session;
   _TrayStatus _lastStatus = const _TrayStatus.empty();
+  String? _lastMenuFingerprint;
+  bool _contextMenuOpen = false;
 
   /// Call once from [main] before [runApp] on desktop tray platforms.
   Future<void> ensureInitialized() async {
@@ -51,9 +53,14 @@ class DesktopTrayController with WindowListener, TrayListener {
     );
     await windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.setPreventClose(true);
-      await windowManager.hide();
       if (usesPackageTray) {
+        // Windows: show once so later show()/focus after hide actually map a
+        // visible top-level window; then hide to tray.
+        await windowManager.show(inactive: true);
+        await windowManager.hide();
         await windowManager.setSkipTaskbar(true);
+      } else {
+        await windowManager.hide();
       }
     });
 
@@ -71,7 +78,7 @@ class DesktopTrayController with WindowListener, TrayListener {
     trayManager.addListener(this);
     _initialized = true;
     await _ensurePackageTray();
-    await _applyPackageTrayStatus(_lastStatus);
+    await _applyPackageTrayStatus(_lastStatus, forceMenu: true);
   }
 
   void attachSession(AcquisitionSession session) {
@@ -107,9 +114,22 @@ class DesktopTrayController with WindowListener, TrayListener {
       return;
     }
     if (!usesPackageTray) return;
-    await windowManager.setSkipTaskbar(false);
-    await windowManager.show();
-    await windowManager.focus();
+    try {
+      await windowManager.setSkipTaskbar(false);
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
+      await windowManager.show();
+      await windowManager.focus();
+      // Tray → Dart is async; Windows often blocks SetForegroundWindow after
+      // that hop. The always-on-top pulse forces Z-order without staying topmost.
+      if (Platform.isWindows) {
+        await windowManager.setAlwaysOnTop(true);
+        await windowManager.setAlwaysOnTop(false);
+      }
+    } catch (e) {
+      debugPrint('DesktopTray showWindow failed: $e');
+    }
   }
 
   Future<void> hideWindow() async {
@@ -120,8 +140,34 @@ class DesktopTrayController with WindowListener, TrayListener {
       return;
     }
     if (!usesPackageTray) return;
-    await windowManager.hide();
-    await windowManager.setSkipTaskbar(true);
+    try {
+      await windowManager.hide();
+      await windowManager.setSkipTaskbar(true);
+    } catch (e) {
+      debugPrint('DesktopTray hideWindow failed: $e');
+    }
+  }
+
+  Future<void> _popPackageTrayMenu() async {
+    if (!usesPackageTray || !_initialized || _contextMenuOpen) return;
+    _contextMenuOpen = true;
+    try {
+      // Win32 TrackPopupMenu needs a foreground owner or the menu never
+      // appears / never dismisses (tray_manager bringAppToFront).
+      if (Platform.isWindows) {
+        try {
+          await windowManager.focus();
+        } catch (_) {}
+      }
+      // ignore: deprecated_member_use -- required on Windows for TrackPopupMenu
+      await trayManager.popUpContextMenu(
+        bringAppToFront: Platform.isWindows,
+      );
+    } catch (e) {
+      debugPrint('DesktopTray popUpContextMenu failed: $e');
+    } finally {
+      _contextMenuOpen = false;
+    }
   }
 
   Future<void> _quit() async {
@@ -177,26 +223,43 @@ class DesktopTrayController with WindowListener, TrayListener {
     return Future<void>.value();
   }
 
-  Future<void> _applyPackageTrayStatus(_TrayStatus status) async {
-    final tooltip = status.tooltip;
+  Future<void> _applyPackageTrayStatus(
+    _TrayStatus status, {
+    bool forceMenu = false,
+  }) async {
     try {
-      await trayManager.setToolTip(tooltip);
+      await trayManager.setToolTip(status.tooltip);
     } catch (e) {
       debugPrint('DesktopTray setToolTip failed: $e');
     }
+    // Skip HMENU rebuilds on high-frequency EEG ticks — rebuilding during an
+    // open TrackPopupMenu (or every packet) breaks Windows tray menus.
+    final fingerprint = status.menuFingerprint;
+    if (!forceMenu && fingerprint == _lastMenuFingerprint) return;
+    if (_contextMenuOpen) return;
+    _lastMenuFingerprint = fingerprint;
     try {
       await trayManager.setContextMenu(
         Menu(
           items: [
-            MenuItem(key: 'status', label: status.menuStatusLine, disabled: true),
+            MenuItem(
+              key: 'status',
+              label: status.menuStatusLine,
+              disabled: true,
+            ),
             MenuItem.separator(),
             if (status.scanning)
-              MenuItem(key: 'stopScan', label: 'Stop scan')
+              MenuItem(
+                key: 'stopScan',
+                label: 'Stop scan',
+                onClick: (_) => unawaited(_session?.stopScan()),
+              )
             else
               MenuItem(
                 key: 'scan',
                 label: 'Scan',
                 disabled: !status.canScan,
+                onClick: (_) => unawaited(_session?.startScan()),
               ),
             MenuItem(
               key: 'reconnect',
@@ -204,20 +267,31 @@ class DesktopTrayController with WindowListener, TrayListener {
                   ? 'Reconnect'
                   : 'Reconnect (${status.preferredName})',
               disabled: !status.canReconnect,
+              onClick: (_) => unawaited(_session?.reconnectPreferred()),
             ),
             MenuItem(
               key: 'stop',
               label: 'Stop',
               disabled: !status.streaming,
+              onClick: (_) => unawaited(_session?.disconnect()),
             ),
             MenuItem(
               key: 'split',
               label: 'Split',
               disabled: !status.canSplit,
+              onClick: (_) => unawaited(_session?.splitRecording()),
             ),
             MenuItem.separator(),
-            MenuItem(key: 'showWindow', label: 'Open Window'),
-            MenuItem(key: 'quit', label: 'Quit'),
+            MenuItem(
+              key: 'showWindow',
+              label: 'Open Window',
+              onClick: (_) => unawaited(showWindow()),
+            ),
+            MenuItem(
+              key: 'quit',
+              label: 'Quit',
+              onClick: (_) => unawaited(_quit()),
+            ),
           ],
         ),
       );
@@ -233,18 +307,19 @@ class DesktopTrayController with WindowListener, TrayListener {
 
   @override
   void onTrayIconMouseDown() {
-    // Left-click shows the main window (Windows). Linux panels usually open
-    // the context menu themselves and may not deliver this event.
+    // Left-click restores the main window (Windows). Linux panels often open
+    // the menu themselves and may not deliver this event.
     unawaited(showWindow());
   }
 
   @override
   void onTrayIconRightMouseDown() {
-    unawaited(trayManager.popUpContextMenu());
+    unawaited(_popPackageTrayMenu());
   }
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) {
+    _contextMenuOpen = false;
     switch (menuItem.key) {
       case 'showWindow':
         unawaited(showWindow());
@@ -365,6 +440,19 @@ class _TrayStatus {
     if (eegHz > 0) bits.add('${eegHz.toStringAsFixed(0)} Hz');
     return bits.join(' · ');
   }
+
+  /// Fields that change the tray context menu (exclude high-frequency Hz).
+  String get menuFingerprint => [
+        label,
+        deviceName,
+        canScan,
+        scanning,
+        streaming,
+        canSplit,
+        canReconnect,
+        preferredName,
+        sessionFolder,
+      ].join('|');
 
   String get tooltip {
     final bits = <String>['Emotiv Acquisition', label];
