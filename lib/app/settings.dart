@@ -67,12 +67,36 @@ class AppSettings {
   /// Mobile default kept for const [AppSettings] / tests.
   static const String defaultHostname = 'iPhone';
 
+  /// Legacy OS-label defaults persisted before real hostname resolution.
+  static const String _legacyMacHostname = 'Mac';
+  static const String _legacyWindowsHostname = 'Windows';
+  static const String _legacyLinuxHostname = 'Linux';
+
   /// Platform-aware LSL hostname used when prefs have no stored value.
+  ///
+  /// On desktop, prefers [Platform.localHostname]; falls back to the old
+  /// OS labels if lookup fails. Mobile keeps [defaultHostname].
   static String get platformDefaultHostname {
-    if (Platform.isMacOS) return 'Mac';
-    if (Platform.isWindows) return 'Windows';
-    if (Platform.isLinux) return 'Linux';
+    if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+      try {
+        final host = Platform.localHostname.trim();
+        if (host.isNotEmpty && host != 'localhost') return host;
+      } catch (_) {}
+      if (Platform.isMacOS) return _legacyMacHostname;
+      if (Platform.isWindows) return _legacyWindowsHostname;
+      return _legacyLinuxHostname;
+    }
     return defaultHostname;
+  }
+
+  /// True when [raw] is the pre-hostname-migration OS label for this platform.
+  static bool isLegacyPlatformHostname(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty) return false;
+    if (Platform.isMacOS) return value == _legacyMacHostname;
+    if (Platform.isWindows) return value == _legacyWindowsHostname;
+    if (Platform.isLinux) return value == _legacyLinuxHostname;
+    return false;
   }
 
   static const String defaultHost = 'apogee.tailc8d2c6.ts.net';
@@ -160,11 +184,14 @@ class AppSettingsRepository {
       saveDirectory = await SaveDirectoryAccess.ensureAccess(saveDirectory);
     }
     final hostnameRaw = prefs.getString(_hostnameKey)?.trim();
+    final usePlatformDefault = hostnameRaw == null ||
+        hostnameRaw.isEmpty ||
+        AppSettings.isLegacyPlatformHostname(hostnameRaw);
     return AppSettings(
       saveDirectory: saveDirectory,
       lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
       xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
-      hostname: (hostnameRaw == null || hostnameRaw.isEmpty)
+      hostname: usePlatformDefault
           ? AppSettings.platformDefaultHostname
           : hostnameRaw,
       headbandPosition: HeadbandPositionX.fromStorage(
