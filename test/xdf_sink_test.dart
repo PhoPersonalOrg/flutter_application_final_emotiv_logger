@@ -1,8 +1,12 @@
 import 'dart:io';
 
+import 'package:flutter_emotiv_logger/decode/crypto_codec.dart';
 import 'package:flutter_emotiv_logger/decode/decode_pipeline.dart';
+import 'package:flutter_emotiv_logger/decode/device_identity.dart';
+import 'package:flutter_emotiv_logger/decode/headset_config.dart';
 import 'package:flutter_emotiv_logger/domain/acquisition_health.dart';
 import 'package:flutter_emotiv_logger/domain/samples.dart';
+import 'package:flutter_emotiv_logger/sinks/csv_sink.dart';
 import 'package:flutter_emotiv_logger/sinks/sample_hub.dart';
 import 'package:flutter_emotiv_logger/sinks/xdf_sink.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -138,5 +142,91 @@ void main() {
     expect(health.xdfMessage, contains('disabled'));
     await sink.stop();
     await hub.dispose();
+  });
+
+  test('XDF on writes recording.xdf beside CSV; XDF off leaves CSV only', () async {
+    final tmp = await Directory.systemTemp.createTemp('xdf_csv_dual_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final dis2a25 = CryptoCodec.hexToBytes('e50202e92b');
+    final cfgBytes = CryptoCodec.hexToBytes('010001104010');
+    final cfg = HeadsetConfig.parseBleMode81072f44(
+      buf6: cfgBytes,
+      serialBytes: dis2a25,
+      fw2b: CryptoCodec.hexToBytes('0752'),
+    );
+    final identity = DeviceIdentityResolver().resolveBleIdentity(
+      deviceName: 'EPOCX (E50202E9)',
+      dis0x2A25Bytes: dis2a25,
+      firmwareVersion: cfg.headsetFirmware,
+      keyMode: cfg.mode,
+    );
+
+    Future<String> runSession({required bool xdfEnabled}) async {
+      var health = const AcquisitionHealth();
+      final hub = SampleHub(onHealth: (_) {});
+      final csv = CsvSink(hub: hub);
+      final xdf = XdfSink(hub: hub, onHealth: (fn) => health = fn(health));
+
+      final start = await csv.startSession(
+        saveDirectory: tmp.path,
+        identity: identity,
+        headsetConfig: cfg,
+        eegResolutionBits: cfg.eegResolutionBits,
+      );
+      await xdf.startSession(
+        enabled: xdfEnabled,
+        sessionDir: start.sessionPath,
+        sourceId: 'dual-test',
+        eegRateHz: cfg.eegRateHz.toDouble(),
+        motionRateHz: cfg.memsRateHz.toDouble(),
+      );
+
+      hub.publishDecode(
+        DecodeEegOk(
+          EegSample(
+            values: List.filled(14, 1.0),
+            receiveMonoUs: 1000,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(1000),
+          ),
+        ),
+      );
+      hub.publishDecode(
+        DecodeMotionOk(
+          MotionSample(
+            values: List.filled(10, 0.25),
+            receiveMonoUs: 1050,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(1050),
+          ),
+        ),
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await csv.flush();
+      await xdf.flush();
+      await csv.stop();
+      await xdf.stop();
+      await hub.dispose();
+
+      expect(File('${start.sessionPath}/eeg.csv').existsSync(), isTrue);
+      expect(File('${start.sessionPath}/motion.csv').existsSync(), isTrue);
+      expect(File('${start.sessionPath}/cq.csv').existsSync(), isTrue);
+      expect(File('${start.sessionPath}/session.json').existsSync(), isTrue);
+
+      if (xdfEnabled) {
+        expect(health.xdfPath, endsWith('recording.xdf'));
+        expect(File('${start.sessionPath}/recording.xdf').existsSync(), isTrue);
+        final chunks = readXdfFile('${start.sessionPath}/recording.xdf');
+        expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 3);
+        expect(chunks.whereTag(XdfChunkTag.streamFooter), isNotEmpty);
+      } else {
+        expect(File('${start.sessionPath}/recording.xdf').existsSync(), isFalse);
+        expect(health.xdfMessage, contains('disabled'));
+      }
+      return start.sessionPath;
+    }
+
+    await runSession(xdfEnabled: true);
+    await runSession(xdfEnabled: false);
   });
 }

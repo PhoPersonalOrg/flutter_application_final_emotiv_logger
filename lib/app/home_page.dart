@@ -242,6 +242,9 @@ class _HealthCard extends StatelessWidget {
       LslSubsystemStatus.disabled => 'Disabled',
       LslSubsystemStatus.idle => 'Idle',
     };
+    final xdfLabel = _xdfStatusLabel(health);
+    final xdfPathName =
+        health.xdfPath?.split(Platform.pathSeparator).last;
 
     return Card(
       child: Padding(
@@ -278,6 +281,8 @@ class _HealthCard extends StatelessWidget {
                   'CSV',
                   health.csvUsingFallback ? 'Fallback' : 'OK',
                 ),
+                _metric('XDF drop', '${health.xdfDropped}'),
+                _metric('XDF', xdfLabel),
                 _metric('LSL drop', '${health.lslDropped}'),
                 _metric('LSL', lslLabel),
                 _metric(
@@ -312,6 +317,25 @@ class _HealthCard extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 health.csvSessionPath!,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (health.xdfMessage != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                health.xdfMessage!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: (health.xdfMessage!.contains('unavailable') ||
+                              health.xdfMessage!.contains('skipped'))
+                          ? Colors.orange.shade900
+                          : null,
+                    ),
+              ),
+            ],
+            if (xdfPathName != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                xdfPathName,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -356,6 +380,18 @@ class _HealthCard extends StatelessWidget {
         Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
       ],
     );
+  }
+
+  static String _xdfStatusLabel(AcquisitionHealth health) {
+    final msg = health.xdfMessage ?? '';
+    if (health.xdfPath != null) return 'OK';
+    if (msg.contains('disabled')) return 'Off';
+    if (msg.contains('unavailable') || msg.contains('skipped')) {
+      return 'Unavailable';
+    }
+    if (msg.contains('closed')) return 'Closed';
+    if (msg.isEmpty) return '—';
+    return 'Idle';
   }
 }
 
