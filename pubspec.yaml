@@ -85,6 +85,11 @@ flutter:
     - assets/emotiv_epoc_x_head_layout.svg
     - assets/tray_icon.png
     - assets/tray_icon.ico
+    - assets/tray_status_recording.png
+    - assets/tray_status_recording_dim.png
+    - assets/tray_status_connected.png
+    - assets/tray_status_no_headset.png
+    - assets/tray_status_error.png
   uses-material-design: true
 
   # To add assets to your application, add an assets section, like this:

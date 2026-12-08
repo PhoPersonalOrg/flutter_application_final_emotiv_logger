@@ -19,6 +19,49 @@ bool get isDesktopTrayPlatform =>
 bool get usesPackageTray =>
     !kIsWeb && (Platform.isWindows || Platform.isLinux);
 
+/// Corner-overlay tray / taskbar glyph driven by [AcquisitionState].
+enum TrayIconVisual {
+  recording,
+  connected,
+  noHeadset,
+  error;
+
+  /// Priority: recording → error/disconnect → connected → no headset.
+  static TrayIconVisual fromAcquisition(AcquisitionState state) {
+    if (state is AcquisitionStreaming) return TrayIconVisual.recording;
+    if (state is AcquisitionFailed || state is AcquisitionReconnecting) {
+      return TrayIconVisual.error;
+    }
+    if (state is AcquisitionConnecting || state is AcquisitionPreparing) {
+      return TrayIconVisual.connected;
+    }
+    return TrayIconVisual.noHeadset;
+  }
+
+  String get iconKey => name;
+
+  String assetPath({required bool flashOn}) {
+    switch (this) {
+      case TrayIconVisual.recording:
+        return flashOn
+            ? 'assets/tray_status_recording.png'
+            : 'assets/tray_status_recording_dim.png';
+      case TrayIconVisual.connected:
+        return 'assets/tray_status_connected.png';
+      case TrayIconVisual.noHeadset:
+        return 'assets/tray_status_no_headset.png';
+      case TrayIconVisual.error:
+        return 'assets/tray_status_error.png';
+    }
+  }
+
+  /// macOS `setStatus` key; recording flash alternates `recording` / `recordingDim`.
+  String macIconKey({required bool flashOn}) {
+    if (this == TrayIconVisual.recording && !flashOn) return 'recordingDim';
+    return iconKey;
+  }
+}
+
 /// Desktop tray / menu-bar agent: hide-on-close window + acquisition shortcuts.
 ///
 /// macOS: native `NSStatusItem` + popover via `emotiv_logger/menubar`.
@@ -32,13 +75,18 @@ class DesktopTrayController with WindowListener, TrayListener {
   static const _channel = MethodChannel(_channelName);
 
   static const _trayIconPng = 'assets/tray_icon.png';
-  static const _trayIconIco = 'assets/tray_icon.ico';
+  static const _flashPeriod = Duration(milliseconds: 500);
 
   bool _initialized = false;
   AcquisitionSession? _session;
   _TrayStatus _lastStatus = const _TrayStatus.empty();
   String? _lastMenuFingerprint;
   bool _contextMenuOpen = false;
+  TrayIconVisual _currentVisual = TrayIconVisual.noHeadset;
+  bool _flashOn = true;
+  String? _lastAppliedIconPath;
+  String? _lastAppliedMacIconKey;
+  Timer? _flashTimer;
 
   /// Call once from [main] before [runApp] on desktop tray platforms.
   Future<void> ensureInitialized() async {
@@ -192,17 +240,75 @@ class DesktopTrayController with WindowListener, TrayListener {
     }
   }
 
-  String get _packageTrayIconPath =>
-      Platform.isWindows ? _trayIconIco : _trayIconPng;
-
   Future<void> _ensurePackageTray() async {
-    try {
-      await trayManager.setIcon(_packageTrayIconPath);
-    } catch (e) {
-      debugPrint('DesktopTray setIcon($_packageTrayIconPath) failed: $e');
-      if (_packageTrayIconPath != _trayIconPng) {
+    await _applyTrayIcon(_currentVisual, flashOn: _flashOn, force: true);
+  }
+
+  void _syncTrayVisual(AcquisitionState state) {
+    final visual = TrayIconVisual.fromAcquisition(state);
+    final visualChanged = visual != _currentVisual;
+    _currentVisual = visual;
+    if (visual == TrayIconVisual.recording) {
+      if (visualChanged) {
+        _flashOn = true;
+      }
+      _flashTimer ??= Timer.periodic(_flashPeriod, (_) {
+        _flashOn = !_flashOn;
+        unawaited(_applyTrayIcon(_currentVisual, flashOn: _flashOn));
+      });
+    } else {
+      _stopFlashTimer();
+      _flashOn = true;
+    }
+    unawaited(_applyTrayIcon(visual, flashOn: _flashOn));
+  }
+
+  void _stopFlashTimer() {
+    _flashTimer?.cancel();
+    _flashTimer = null;
+  }
+
+  Future<void> _applyTrayIcon(
+    TrayIconVisual visual, {
+    required bool flashOn,
+    bool force = false,
+  }) async {
+    if (!_initialized && !force) return;
+    final assetPath = visual.assetPath(flashOn: flashOn);
+    final macKey = visual.macIconKey(flashOn: flashOn);
+    if (!force &&
+        assetPath == _lastAppliedIconPath &&
+        macKey == _lastAppliedMacIconKey) {
+      return;
+    }
+    _lastAppliedIconPath = assetPath;
+    _lastAppliedMacIconKey = macKey;
+
+    if (Platform.isMacOS) {
+      // Icon key is also sent with setStatus; this covers flash ticks alone.
+      await _invokeMac('setStatusIcon', {'iconKey': macKey});
+      return;
+    }
+    if (!usesPackageTray) return;
+
+    Future<void> trySet(String path) async {
+      await trayManager.setIcon(path);
+      if (Platform.isWindows) {
         try {
-          await trayManager.setIcon(_trayIconPng);
+          await windowManager.setIcon(path);
+        } catch (e) {
+          debugPrint('DesktopTray window setIcon($path) failed: $e');
+        }
+      }
+    }
+
+    try {
+      await trySet(assetPath);
+    } catch (e) {
+      debugPrint('DesktopTray setIcon($assetPath) failed: $e');
+      if (assetPath != _trayIconPng) {
+        try {
+          await trySet(_trayIconPng);
         } catch (e2) {
           debugPrint('DesktopTray setIcon($_trayIconPng) failed: $e2');
         }
@@ -214,8 +320,14 @@ class DesktopTrayController with WindowListener, TrayListener {
   Future<void> syncFromAcquisitionState(AcquisitionState state) {
     final status = _TrayStatus.fromAcquisition(state, _session);
     _lastStatus = status;
+    _syncTrayVisual(state);
     if (Platform.isMacOS) {
-      return _invokeMac('setStatus', status.toMacArgs());
+      return _invokeMac(
+        'setStatus',
+        status.toMacArgs(
+          iconKey: _currentVisual.macIconKey(flashOn: _flashOn),
+        ),
+      );
     }
     if (usesPackageTray && _initialized) {
       return _applyPackageTrayStatus(status);
@@ -342,6 +454,7 @@ class DesktopTrayController with WindowListener, TrayListener {
 
   void dispose() {
     if (!_initialized) return;
+    _stopFlashTimer();
     windowManager.removeListener(this);
     if (Platform.isMacOS) {
       _channel.setMethodCallHandler(null);
@@ -463,7 +576,7 @@ class _TrayStatus {
     return bits.join(' — ');
   }
 
-  Map<String, Object?> toMacArgs() => {
+  Map<String, Object?> toMacArgs({String? iconKey}) => {
         'label': label,
         'deviceName': deviceName,
         'battery': battery,
@@ -476,5 +589,6 @@ class _TrayStatus {
         'canSplit': canSplit,
         'canReconnect': canReconnect,
         'preferredName': preferredName,
+        'iconKey': ?iconKey,
       };
 }
