@@ -1,0 +1,14 @@
+name: xdf
+description: >
+  Pure-Dart LabRecorder-compatible XDF 1.0 writer (Lab Streaming Layer
+  recording format). Implements the Writer profile from the App-LabRecorder
+  lsl-xdf-recording-spec.
+version: 1.0.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.9.0
+
+dev_dependencies:
+  lints: ^6.0.0
+  test: ^1.29.0

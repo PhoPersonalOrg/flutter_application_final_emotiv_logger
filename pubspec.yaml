@@ -44,6 +44,8 @@ dependencies:
   dart_smb2: ^0.3.0
   liblsl:
     path: packages/liblsl
+  xdf:
+    path: packages/xdf
   flutter_riverpod: ^3.5.0
   riverpod: ^3.5.0
   nsd: ^5.0.1
