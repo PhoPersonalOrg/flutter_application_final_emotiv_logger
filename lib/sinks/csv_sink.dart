@@ -136,6 +136,7 @@ class CsvSink {
       'device_id': recorder.deviceId,
       'app_version_name': recorder.appVersionName,
       'startedAt': startedAt.toIso8601String(),
+      'recordingStatus': 'recording',
       'gps': recorder.gps,
       'gps_status': recorder.gpsStatus ?? 'unavailable',
       'btKeyHex': identity.btKeyHex,
@@ -254,5 +255,26 @@ class CsvSink {
     _motion = null;
     _cq = null;
     _raw = null;
+    await _markSessionComplete();
+    _sessionDir = null;
+  }
+
+  /// Updates [session.json] after a clean stop so relaunch can detect crashes.
+  Future<void> _markSessionComplete() async {
+    final dir = _sessionDir;
+    if (dir == null) return;
+    final metaFile = File('${dir.path}/session.json');
+    if (!await metaFile.exists()) return;
+    try {
+      final raw = jsonDecode(await metaFile.readAsString());
+      if (raw is! Map) return;
+      final meta = Map<String, dynamic>.from(raw);
+      meta['recordingStatus'] = 'complete';
+      meta['endedAt'] = DateTime.now().toIso8601String();
+      meta.remove('recoveryNote');
+      await metaFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(meta),
+      );
+    } catch (_) {}
   }
 }

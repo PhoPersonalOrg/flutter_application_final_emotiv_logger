@@ -90,6 +90,8 @@ class XdfSink {
     }
 
     final effectiveHostname = resolveLslHostname(hostname);
+    // Uncompressed `.xdf` only — `.xdfz` buffers until close and is not
+    // crash-survivable for live capture.
     final path = '$sessionDir/recording.xdf';
     _path = path;
 
