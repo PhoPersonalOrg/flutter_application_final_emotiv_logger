@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../decode/crypto_codec.dart';
 import 'save_directory_policy.dart';
 
 enum NetworkProtocol { udp, tcp }
@@ -17,12 +18,14 @@ extension NetworkProtocolX on NetworkProtocol {
   }
 }
 
-/// Rewritten settings schema (no backwards compatibility with prior keys).
+/// Persisted application settings.
 class AppSettings {
   const AppSettings({
     this.saveDirectory,
     this.lslEnabled = true,
+    this.xdfEnabled = true,
     this.hostname = defaultHostname,
+    this.headbandPosition = HeadbandPosition.top,
     this.useNetworkStream = false,
     this.networkHost = defaultHost,
     this.networkPort = defaultPort,
@@ -36,8 +39,14 @@ class AppSettings {
   final String? saveDirectory;
   final bool lslEnabled;
 
+  /// Write LabRecorder-compatible `recording.xdf` into the session folder.
+  final bool xdfEnabled;
+
   /// Label advertised as the LSL outlet hostname (when supported).
   final String hostname;
+
+  /// Physical EPOC X headband mounting orientation (`"top"` default vs `"back"`).
+  final HeadbandPosition headbandPosition;
 
   final bool useNetworkStream;
   final String networkHost;
@@ -63,7 +72,9 @@ class AppSettings {
     String? saveDirectory,
     bool clearSaveDirectory = false,
     bool? lslEnabled,
+    bool? xdfEnabled,
     String? hostname,
+    HeadbandPosition? headbandPosition,
     bool? useNetworkStream,
     String? networkHost,
     int? networkPort,
@@ -79,7 +90,9 @@ class AppSettings {
           ? null
           : (saveDirectory ?? this.saveDirectory),
       lslEnabled: lslEnabled ?? this.lslEnabled,
+      xdfEnabled: xdfEnabled ?? this.xdfEnabled,
       hostname: hostname ?? this.hostname,
+      headbandPosition: headbandPosition ?? this.headbandPosition,
       useNetworkStream: useNetworkStream ?? this.useNetworkStream,
       networkHost: networkHost ?? this.networkHost,
       networkPort: networkPort ?? this.networkPort,
@@ -100,7 +113,9 @@ class AppSettingsRepository {
   static const _prefix = 'acq.v1.';
   static const _saveDirectoryKey = '${_prefix}saveDirectory';
   static const _lslEnabledKey = '${_prefix}lslEnabled';
+  static const _xdfEnabledKey = '${_prefix}xdfEnabled';
   static const _hostnameKey = '${_prefix}hostname';
+  static const _headbandPositionKey = '${_prefix}headbandPosition';
   static const _useNetworkStreamKey = '${_prefix}useNetworkStream';
   static const _networkHostKey = '${_prefix}networkHost';
   static const _networkPortKey = '${_prefix}networkPort';
@@ -133,9 +148,13 @@ class AppSettingsRepository {
     return AppSettings(
       saveDirectory: effectiveSaveDirectory(saveDirectory),
       lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
+      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
       hostname: (hostnameRaw == null || hostnameRaw.isEmpty)
           ? AppSettings.defaultHostname
           : hostnameRaw,
+      headbandPosition: HeadbandPositionX.fromStorage(
+        prefs.getString(_headbandPositionKey),
+      ),
       useNetworkStream: prefs.getBool(_useNetworkStreamKey) ?? false,
       networkHost: prefs.getString(_networkHostKey) ?? AppSettings.defaultHost,
       networkPort: prefs.getInt(_networkPortKey) ?? AppSettings.defaultPort,
@@ -159,11 +178,16 @@ class AppSettingsRepository {
       await prefs.remove(_saveDirectoryKey);
     }
     await prefs.setBool(_lslEnabledKey, settings.lslEnabled);
+    await prefs.setBool(_xdfEnabledKey, settings.xdfEnabled);
     await prefs.setString(
       _hostnameKey,
       settings.hostname.trim().isEmpty
           ? AppSettings.defaultHostname
           : settings.hostname.trim(),
+    );
+    await prefs.setString(
+      _headbandPositionKey,
+      settings.headbandPosition.storageValue,
     );
     await prefs.setBool(_useNetworkStreamKey, settings.useNetworkStream);
     await prefs.setString(_networkHostKey, settings.networkHost);
