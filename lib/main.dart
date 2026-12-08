@@ -1,15 +1,24 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app/root_shell.dart';
 import 'sessions/dropbox_sync.dart';
+import 'sessions/session_recovery.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Required before runApp for TaskHandler ↔ UI communication on Android.
   FlutterForegroundTask.initCommunicationPort();
   await DropboxSync.initIfConfigured();
+  // Salvage crash-interrupted CSV/XDF without blocking first frame.
+  unawaited(() async {
+    try {
+      await SessionRecovery.recoverOnLaunch();
+    } catch (_) {}
+  }());
   runApp(const ProviderScope(child: EmotivAcquisitionApp()));
 }
 
