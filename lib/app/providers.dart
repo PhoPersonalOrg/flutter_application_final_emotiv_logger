@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../acquisition/acquisition_session.dart';
+import '../acquisition/background_disconnect_alert.dart';
 import '../domain/acquisition_state.dart';
 import '../plot/live_eeg_ring_buffer.dart';
 import '../sessions/background_transfer.dart';
@@ -12,6 +13,15 @@ import '../sessions/server_bookmark.dart';
 import '../sessions/session_library.dart';
 import 'build_info.dart';
 import 'settings.dart';
+
+/// Starts the background disconnect alert coordinator for the acquisition session.
+final backgroundDisconnectAlertProvider =
+    Provider<BackgroundDisconnectAlert>((ref) {
+  final alert = BackgroundDisconnectAlert();
+  alert.start(ref.watch(acquisitionSessionProvider));
+  ref.onDispose(alert.dispose);
+  return alert;
+});
 
 final buildInfoProvider = FutureProvider<BuildInfo>((ref) => loadBuildInfo());
 

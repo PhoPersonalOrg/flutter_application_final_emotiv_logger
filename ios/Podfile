@@ -66,6 +66,24 @@ post_install do |installer|
       if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
         config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
       end
+      # Enable permission_handler notification APIs used for background
+      # headset-disconnect alerts (no Info.plist usage key exists for this).
+      defs = config.build_settings['GCC_PREPROCESSOR_DEFINITIONS']
+      if defs.nil?
+        config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = [
+          '$(inherited)',
+          'PERMISSION_NOTIFICATIONS=1',
+        ]
+      elsif defs.is_a?(Array)
+        unless defs.any? { |d| d.to_s.include?('PERMISSION_NOTIFICATIONS') }
+          defs << 'PERMISSION_NOTIFICATIONS=1'
+        end
+      else
+        config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] = [
+          defs,
+          'PERMISSION_NOTIFICATIONS=1',
+        ]
+      end
     end
   end
 

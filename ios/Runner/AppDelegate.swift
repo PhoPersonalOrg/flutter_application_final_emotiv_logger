@@ -1,6 +1,7 @@
 import Flutter
 import ObjectiveDropboxOfficial
 import UIKit
+import UserNotifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -8,6 +9,11 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    // Required so flutter_local_notifications can present while backgrounded.
+    if #available(iOS 10.0, *) {
+      UNUserNotificationCenter.current().delegate =
+        self as? UNUserNotificationCenterDelegate
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
