@@ -84,3 +84,12 @@ fvm use 3.47.9
 fvm flutter pub get
 ./scripts/run_release.sh
 ```
+
+Desktop (Windows / Linux) tray agent — pass the device to the release script or `flutter run`:
+
+```bash
+# Windows
+./scripts/run_release.ps1 -d windows
+# Linux
+./scripts/run_release.sh -d linux
+```

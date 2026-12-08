@@ -47,8 +47,11 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Future<void> _ensurePermissions() async {
-    // permission_handler has no macOS plugin; BT/location use Info.plist prompts.
-    if (!Platform.isMacOS) {
+    // Desktop: OS/plugin handles BT; skip Android-style permission_handler batch.
+    final isDesktop = Platform.isMacOS ||
+        Platform.isWindows ||
+        Platform.isLinux;
+    if (!isDesktop) {
       final permissions = <Permission>[
         Permission.bluetooth,
         Permission.bluetoothScan,

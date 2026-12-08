@@ -6,7 +6,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'acquisition/background_disconnect_notifications.dart';
-import 'app/macos_menu_bar.dart';
+import 'app/desktop_tray.dart';
 import 'app/root_shell.dart';
 import 'app/save_directory_access.dart';
 import 'app/settings.dart';
@@ -19,8 +19,8 @@ Future<void> main() async {
   if (Platform.isAndroid) {
     FlutterForegroundTask.initCommunicationPort();
   }
-  if (Platform.isMacOS) {
-    await MacosMenuBarController.instance.ensureInitialized();
+  if (isDesktopTrayPlatform) {
+    await DesktopTrayController.instance.ensureInitialized();
   }
   await BackgroundDisconnectNotifications.instance.ensureInitialized();
   await DropboxSync.initIfConfigured();
