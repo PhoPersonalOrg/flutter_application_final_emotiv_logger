@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../acquisition/background_disconnect_notifications.dart';
 import '../domain/acquisition_health.dart';
 import '../domain/acquisition_state.dart';
 import '../plot/contact_quality_head_map.dart';
@@ -51,11 +52,11 @@ class _HomePageState extends ConsumerState<HomePage>
       Permission.bluetoothScan,
       Permission.bluetoothConnect,
       Permission.locationWhenInUse,
+      // Background disconnect alert (iOS + Android 13+).
+      Permission.notification,
     ];
-    if (Platform.isAndroid) {
-      permissions.add(Permission.notification);
-    }
     await permissions.request();
+    await BackgroundDisconnectNotifications.instance.requestPermissions();
   }
 
   @override
