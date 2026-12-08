@@ -214,6 +214,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
             enabled: _draft.lslEnabled,
           ),
+          SwitchListTile(
+            title: const Text('XDF recording'),
+            subtitle: const Text(
+              'Write LabRecorder-compatible recording.xdf in the session folder',
+            ),
+            value: _draft.xdfEnabled,
+            onChanged: (v) =>
+                setState(() => _draft = _draft.copyWith(xdfEnabled: v)),
+          ),
           const Divider(),
           const ListTile(
             contentPadding: EdgeInsets.zero,

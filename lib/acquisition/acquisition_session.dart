@@ -20,6 +20,7 @@ import '../sinks/csv_sink.dart';
 import '../sinks/lsl_sink.dart';
 import '../sinks/network_sink.dart';
 import '../sinks/sample_hub.dart';
+import '../sinks/xdf_sink.dart';
 import 'ble_fsm_policy.dart';
 import 'session_subscriptions.dart';
 import 'streaming_foreground_service.dart';
@@ -39,6 +40,7 @@ class AcquisitionSession {
     _preferredName = _settings.preferredDeviceName;
     _hub = SampleHub(onHealth: _mutateHealth);
     _csv = CsvSink(hub: _hub);
+    _xdf = XdfSink(hub: _hub, onHealth: _mutateHealth);
     _lsl = LslSink(hub: _hub, onHealth: _mutateHealth);
     _network = NetworkSink(hub: _hub, onHealth: _mutateAndPublishHealth);
     _liveSync = liveSync ??
@@ -62,6 +64,7 @@ class AcquisitionSession {
 
   late final SampleHub _hub;
   late final CsvSink _csv;
+  late final XdfSink _xdf;
   late final LslSink _lsl;
   late final NetworkSink _network;
 
@@ -318,6 +321,7 @@ class AcquisitionSession {
 
   Future<void> flush() async {
     await _csv.flush();
+    await _xdf.flush();
   }
 
   Future<void> resetFromFailure() async {
@@ -504,6 +508,25 @@ class AcquisitionSession {
         );
       }
 
+      // XDF is first-class alongside CSV; never abort BLE arming.
+      try {
+        await _xdf.startSession(
+          enabled: _settings.xdfEnabled,
+          sessionDir: sessionPath.isEmpty ? null : sessionPath,
+          sourceId: device.remoteId.str,
+          hostname: _settings.hostname,
+          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+        );
+      } catch (e) {
+        _mutateHealth(
+          (h) => h.copyWith(
+            xdfMessage: 'XDF unavailable: $e (acquisition continues)',
+            clearXdfPath: true,
+          ),
+        );
+      }
+
       await _lsl.start(
         enabled: _settings.lslEnabled,
         sourceId: device.remoteId.str,
@@ -561,7 +584,10 @@ class AcquisitionSession {
           _liveSync.start(
             sessionPath: sessionPath,
             settings: _settings,
-            flushCsv: _csv.flush,
+            flushCsv: () async {
+              await _csv.flush();
+              await _xdf.flush();
+            },
           ),
         );
       }
@@ -1237,7 +1263,7 @@ class AcquisitionSession {
     }
   }
 
-  /// Ordered teardown: stop packets → cancel notifies → flush CSV → close LSL → disconnect.
+  /// Ordered teardown: stop packets → cancel notifies → flush CSV/XDF → close LSL → disconnect.
   Future<void> _orderedTeardown({required bool disconnectBle}) async {
     final name = _preferredName ??
         (_device != null ? _resolvedDeviceName(_device!) : '');
@@ -1255,6 +1281,9 @@ class AcquisitionSession {
 
     try {
       await _csv.stop();
+    } catch (_) {}
+    try {
+      await _xdf.stop();
     } catch (_) {}
     unawaited(_liveSync.stop(timeout: const Duration(seconds: 60)));
     try {

@@ -22,6 +22,7 @@ void main() {
 
     final next = s.copyWith(
       lslEnabled: false,
+      xdfEnabled: false,
       hostname: 'LabPhone',
       headbandPosition: HeadbandPosition.back,
       useNetworkStream: true,
@@ -31,6 +32,7 @@ void main() {
       dropboxRemoteRoot: 'LabUploads',
     );
     expect(next.lslEnabled, isFalse);
+    expect(next.xdfEnabled, isFalse);
     expect(next.hostname, 'LabPhone');
     expect(next.headbandPosition, HeadbandPosition.back);
     expect(next.useNetworkStream, isTrue);
@@ -46,6 +48,7 @@ void main() {
     final loaded = await repo.load();
     expect(loaded.headbandPosition, HeadbandPosition.back);
     expect(loaded.hostname, 'LabPhone');
+    expect(loaded.xdfEnabled, isFalse);
   });
 
   test('CsvSink writes spec-compliant session.json, eeg.csv, motion.csv, cq.csv, and raw.csv', () async {

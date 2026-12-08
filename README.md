@@ -1,6 +1,6 @@
 # Emotiv Acquisition Logger
 
-Flutter app that acquires Emotiv **EPOC X** 14-channel EEG, 9-axis Motion/IMU, per-electrode Contact Quality (`CQ`), Battery, and Hardware Trigger (`marker_hw`) over BLE GATT (`81072f40-9f3d-11e3-a9dc-0002a5d5c51b`), with **CSV + LSL as first-class sinks** and clean-room parity against `CortexService.exe` (`4.8.16.1`).
+Flutter app that acquires Emotiv **EPOC X** 14-channel EEG, 9-axis Motion/IMU, per-electrode Contact Quality (`CQ`), Battery, and Hardware Trigger (`marker_hw`) over BLE GATT (`81072f40-9f3d-11e3-a9dc-0002a5d5c51b`), with **CSV + XDF + LSL as first-class sinks** and clean-room parity against `CortexService.exe` (`4.8.16.1`).
 
 ## Architecture (acquisition-first)
 
@@ -10,12 +10,13 @@ Headset BLE (81072f40 + DIS 0x180A)
   → DecodePipeline (Isolate: 64B/84B Split, V2 AES-128 / V4 AES-256, CQ & Battery Demux)
   → SampleHub (bounded queues)
        ├─ CsvSink      (first-class: session.json, eeg.csv, motion.csv, cq.csv, raw.csv)
+       ├─ XdfSink      (first-class: LabRecorder-compatible recording.xdf)
        ├─ LslSink      (first-class: Epoc X, Epoc X eQuality, Epoc X Motion)
        ├─ NetworkSink  (best-effort NDJSON UDP/TCP, never backpressures BLE)
        └─ UI preview   (throttled 14-ch plot + per-electrode scalp CQ map & history strip)
 ```
 
-Explicit states: `Idle → Scanning → Connecting → Preparing → Streaming`, with `Reconnecting` / `Stopping` / `Failed`. Subscriptions are cancelled as a bag on every session exit; teardown is awaited in order (stop packets → cancel notifies → flush CSV → close LSL → disconnect).
+Explicit states: `Idle → Scanning → Connecting → Preparing → Streaming`, with `Reconnecting` / `Stopping` / `Failed`. Subscriptions are cancelled as a bag on every session exit; teardown is awaited in order (stop packets → cancel notifies → flush CSV/XDF → close LSL → disconnect).
 
 ## BLE Protocol & Codec Summary
 
@@ -39,14 +40,19 @@ Each connect creates (CSV/`raw.csv` is **always on** when the session folder ope
 
 ```
 {saveDir}/session_{iso}/
-  session.json   # btKeyHex, disSerialHex, headsetFirmwareHex, cryptoVersion, headsetConfigHex, rates, …
-  eeg.csv        # wall_ms, mono_us, counter, marker_hw, AF3…AF4
-  motion.csv     # wall_ms, mono_us, counter_mems, Q0…Q3, AccX/Y/Z, MagX/Y/Z
-  cq.csv         # wall_ms, mono_us, counter, overall_cq, battery_pct, qAF3…qAF4
-  raw.csv        # wall_ms, mono_us, kind, char_uuid, bytes
+  session.json    # btKeyHex, disSerialHex, headsetFirmwareHex, cryptoVersion, headsetConfigHex, rates, …
+  eeg.csv         # wall_ms, mono_us, counter, marker_hw, AF3…AF4
+  motion.csv      # wall_ms, mono_us, counter_mems, Q0…Q3, AccX/Y/Z, MagX/Y/Z
+  cq.csv          # wall_ms, mono_us, counter, overall_cq, battery_pct, qAF3…qAF4
+  raw.csv         # wall_ms, mono_us, kind, char_uuid, bytes
+  recording.xdf   # LabRecorder-compatible XDF 1.0 (EEG + eQuality + Motion)
 ```
 
 `raw.csv` stores undecrypted BLE notify payloads (`64B` / `84B` / `20B`) **before** split/decrypt gates. `btKeyHex` (`8`-char uppercase hex) and `serialSource: "ble_hex"` are preserved alongside `disSerialHex` (`10`-char hex from `0x2A25`) and `headsetFirmwareHex` for backward-compatible offline replay.
+
+## XDF
+
+Native LabRecorder-compatible `.xdf` via pure-Dart package `packages/xdf` (Writer profile from `App-LabRecorder/docs/lsl-xdf-recording-spec.md`). Enabled by default in Settings (`XDF recording`). Streams match the LSL outlets (`Epoc X`, `Epoc X eQuality`, `Epoc X Motion`), with ClockOffset every 5 s, Boundary every 10 s, and StreamFooters on stop. Readable by pyxdf / MNE / LabRecorder tooling.
 
 ## LSL
 
@@ -69,7 +75,7 @@ fvm flutter test
 
 ## Sessions tab & Live Dropbox / SMB / SFTP sync
 
-While recording, the app incrementally pushes growing `eeg.csv`, `motion.csv`, `cq.csv`, and `raw.csv` (plus `session.json`) to configured Dropbox, SMB, and SFTP destinations without blocking BLE capture.
+While recording, the app incrementally pushes growing `eeg.csv`, `motion.csv`, `cq.csv`, `raw.csv`, and `recording.xdf` (plus `session.json`) to configured Dropbox, SMB, and SFTP destinations without blocking BLE capture.
 
 ## Setup & Build
 

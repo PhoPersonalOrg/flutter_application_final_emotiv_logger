@@ -8,6 +8,7 @@ class AcquisitionHealth {
     this.decodeFailures = 0,
     this.decodeMessage,
     this.csvDropped = 0,
+    this.xdfDropped = 0,
     this.lslDropped = 0,
     this.networkDropped = 0,
     this.uiDropped = 0,
@@ -17,6 +18,8 @@ class AcquisitionHealth {
     this.csvSessionPath,
     this.csvMessage,
     this.csvUsingFallback = false,
+    this.xdfMessage,
+    this.xdfPath,
     this.reconnectAttempt = 0,
     this.networkEnabled = false,
     this.networkConnected = false,
@@ -40,6 +43,7 @@ class AcquisitionHealth {
   /// Text of the most recent decode failure or decrypt-plausibility warning.
   final String? decodeMessage;
   final int csvDropped;
+  final int xdfDropped;
   final int lslDropped;
   final int networkDropped;
   final int uiDropped;
@@ -49,6 +53,8 @@ class AcquisitionHealth {
   final String? csvSessionPath;
   final String? csvMessage;
   final bool csvUsingFallback;
+  final String? xdfMessage;
+  final String? xdfPath;
   final int reconnectAttempt;
   final bool networkEnabled;
   final bool networkConnected;
@@ -90,6 +96,7 @@ class AcquisitionHealth {
     String? decodeMessage,
     bool clearDecodeMessage = false,
     int? csvDropped,
+    int? xdfDropped,
     int? lslDropped,
     int? networkDropped,
     int? uiDropped,
@@ -99,6 +106,10 @@ class AcquisitionHealth {
     String? csvSessionPath,
     String? csvMessage,
     bool? csvUsingFallback,
+    String? xdfMessage,
+    bool clearXdfMessage = false,
+    String? xdfPath,
+    bool clearXdfPath = false,
     int? reconnectAttempt,
     bool? networkEnabled,
     bool? networkConnected,
@@ -126,6 +137,7 @@ class AcquisitionHealth {
           ? null
           : (decodeMessage ?? this.decodeMessage),
       csvDropped: csvDropped ?? this.csvDropped,
+      xdfDropped: xdfDropped ?? this.xdfDropped,
       lslDropped: lslDropped ?? this.lslDropped,
       networkDropped: networkDropped ?? this.networkDropped,
       uiDropped: uiDropped ?? this.uiDropped,
@@ -135,6 +147,8 @@ class AcquisitionHealth {
       csvSessionPath: csvSessionPath ?? this.csvSessionPath,
       csvMessage: csvMessage ?? this.csvMessage,
       csvUsingFallback: csvUsingFallback ?? this.csvUsingFallback,
+      xdfMessage: clearXdfMessage ? null : (xdfMessage ?? this.xdfMessage),
+      xdfPath: clearXdfPath ? null : (xdfPath ?? this.xdfPath),
       reconnectAttempt: reconnectAttempt ?? this.reconnectAttempt,
       networkEnabled: networkEnabled ?? this.networkEnabled,
       networkConnected: networkConnected ?? this.networkConnected,

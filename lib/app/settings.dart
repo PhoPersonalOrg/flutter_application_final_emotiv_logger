@@ -23,6 +23,7 @@ class AppSettings {
   const AppSettings({
     this.saveDirectory,
     this.lslEnabled = true,
+    this.xdfEnabled = true,
     this.hostname = defaultHostname,
     this.headbandPosition = HeadbandPosition.top,
     this.useNetworkStream = false,
@@ -37,6 +38,9 @@ class AppSettings {
 
   final String? saveDirectory;
   final bool lslEnabled;
+
+  /// Write LabRecorder-compatible `recording.xdf` into the session folder.
+  final bool xdfEnabled;
 
   /// Label advertised as the LSL outlet hostname (when supported).
   final String hostname;
@@ -68,6 +72,7 @@ class AppSettings {
     String? saveDirectory,
     bool clearSaveDirectory = false,
     bool? lslEnabled,
+    bool? xdfEnabled,
     String? hostname,
     HeadbandPosition? headbandPosition,
     bool? useNetworkStream,
@@ -85,6 +90,7 @@ class AppSettings {
           ? null
           : (saveDirectory ?? this.saveDirectory),
       lslEnabled: lslEnabled ?? this.lslEnabled,
+      xdfEnabled: xdfEnabled ?? this.xdfEnabled,
       hostname: hostname ?? this.hostname,
       headbandPosition: headbandPosition ?? this.headbandPosition,
       useNetworkStream: useNetworkStream ?? this.useNetworkStream,
@@ -107,6 +113,7 @@ class AppSettingsRepository {
   static const _prefix = 'acq.v1.';
   static const _saveDirectoryKey = '${_prefix}saveDirectory';
   static const _lslEnabledKey = '${_prefix}lslEnabled';
+  static const _xdfEnabledKey = '${_prefix}xdfEnabled';
   static const _hostnameKey = '${_prefix}hostname';
   static const _headbandPositionKey = '${_prefix}headbandPosition';
   static const _useNetworkStreamKey = '${_prefix}useNetworkStream';
@@ -141,6 +148,7 @@ class AppSettingsRepository {
     return AppSettings(
       saveDirectory: effectiveSaveDirectory(saveDirectory),
       lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
+      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
       hostname: (hostnameRaw == null || hostnameRaw.isEmpty)
           ? AppSettings.defaultHostname
           : hostnameRaw,
@@ -170,6 +178,7 @@ class AppSettingsRepository {
       await prefs.remove(_saveDirectoryKey);
     }
     await prefs.setBool(_lslEnabledKey, settings.lslEnabled);
+    await prefs.setBool(_xdfEnabledKey, settings.xdfEnabled);
     await prefs.setString(
       _hostnameKey,
       settings.hostname.trim().isEmpty
