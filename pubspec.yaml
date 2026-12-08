@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.1+2
+version: 1.1.0+0
 
 environment:
   sdk: ^3.10.0
@@ -30,6 +30,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  crypto: ^3.0.6
   encrypt: ^5.0.3
   flutter_blue_plus: ^2.0.0
   permission_handler: ^13.0.2
@@ -41,7 +42,10 @@ dependencies:
   path: ^1.9.1
   dartssh2: ^4.1.0
   dart_smb2: ^0.3.0
-  lsl_flutter: ^0.0.6
+  liblsl:
+    path: packages/liblsl
+  xdf:
+    path: packages/xdf
   flutter_riverpod: ^3.5.0
   riverpod: ^3.5.0
   nsd: ^5.0.1
@@ -74,6 +78,7 @@ flutter:
   # the material Icons class.
   assets:
     - shorebird.yaml
+    - assets/emotiv_epoc_x_head_layout.svg
   uses-material-design: true
 
   # To add assets to your application, add an assets section, like this:

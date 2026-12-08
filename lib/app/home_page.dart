@@ -6,6 +6,11 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../domain/acquisition_health.dart';
 import '../domain/acquisition_state.dart';
+import '../plot/contact_quality_head_map.dart';
+import '../plot/contact_quality_history_strip.dart';
+import '../plot/contact_quality_tier.dart';
+import '../plot/eeg_stacked_lane_plot.dart';
+import '../plot/live_eeg_ring_buffer.dart';
 import 'providers.dart';
 import 'settings_page.dart';
 
@@ -47,7 +52,6 @@ class _HomePageState extends ConsumerState<HomePage>
       Permission.bluetoothConnect,
       Permission.locationWhenInUse,
     ];
-    // Android 13+ needs POST_NOTIFICATIONS for the streaming FGS notification.
     if (Platform.isAndroid) {
       permissions.add(Permission.notification);
     }
@@ -88,7 +92,7 @@ class _HomePageState extends ConsumerState<HomePage>
               buildInfoAsync.when(
                 data: (info) => info.label,
                 loading: () => '',
-                error: (_, __) => '',
+                error: (_, _) => '',
               ),
               textAlign: TextAlign.center,
               style: TextStyle(
@@ -111,7 +115,7 @@ class _Body extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final health = state.health;
-    final activityAsync = ref.watch(uiEegActivityProvider);
+    final plotAsync = ref.watch(liveEegPlotSnapshotProvider);
     final sessionActive = state is AcquisitionStreaming ||
         state is AcquisitionPreparing ||
         state is AcquisitionConnecting ||
@@ -163,29 +167,9 @@ class _Body extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
         ],
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Activity',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 8),
-                activityAsync.when(
-                  data: (lastSampleAt) => _ActivityPanel(
-                    receiving: sessionActive,
-                    lastSampleAt: lastSampleAt,
-                  ),
-                  loading: () => _ActivityPanel(receiving: sessionActive),
-                  error: (error, stack) =>
-                      _ActivityPanel(receiving: sessionActive),
-                ),
-              ],
-            ),
-          ),
+        _SignalPreviewCard(
+          sessionActive: sessionActive,
+          snapshot: plotAsync.value ?? LiveEegPlotSnapshot.empty,
         ),
       ],
     );
@@ -258,6 +242,9 @@ class _HealthCard extends StatelessWidget {
       LslSubsystemStatus.disabled => 'Disabled',
       LslSubsystemStatus.idle => 'Idle',
     };
+    final xdfLabel = _xdfStatusLabel(health);
+    final xdfPathName =
+        health.xdfPath?.split(Platform.pathSeparator).last;
 
     return Card(
       child: Padding(
@@ -280,6 +267,13 @@ class _HealthCard extends StatelessWidget {
                 _metric('EEG Hz', health.eegHz.toStringAsFixed(0)),
                 _metric('Motion Hz', health.motionHz.toStringAsFixed(0)),
                 _metric('EEG pkts', '${health.eegPackets}'),
+                if (health.headsetFirmwareHex != null)
+                  _metric(
+                    'Firmware',
+                    '${health.headsetFirmwareHex} (V${health.cryptoVersion ?? 2})',
+                  ),
+                if (health.negotiatedMtu != null)
+                  _metric('MTU', '${health.negotiatedMtu}'),
                 _metric('Decode fail', '${health.decodeFailures}'),
                 _metric('Gaps', '${health.gapCount}'),
                 _metric('CSV drop', '${health.csvDropped}'),
@@ -287,6 +281,8 @@ class _HealthCard extends StatelessWidget {
                   'CSV',
                   health.csvUsingFallback ? 'Fallback' : 'OK',
                 ),
+                _metric('XDF drop', '${health.xdfDropped}'),
+                _metric('XDF', xdfLabel),
                 _metric('LSL drop', '${health.lslDropped}'),
                 _metric('LSL', lslLabel),
                 _metric(
@@ -321,6 +317,25 @@ class _HealthCard extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 health.csvSessionPath!,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (health.xdfMessage != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                health.xdfMessage!,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: (health.xdfMessage!.contains('unavailable') ||
+                              health.xdfMessage!.contains('skipped'))
+                          ? Colors.orange.shade900
+                          : null,
+                    ),
+              ),
+            ],
+            if (xdfPathName != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                xdfPathName,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -365,6 +380,18 @@ class _HealthCard extends StatelessWidget {
         Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
       ],
     );
+  }
+
+  static String _xdfStatusLabel(AcquisitionHealth health) {
+    final msg = health.xdfMessage ?? '';
+    if (health.xdfPath != null) return 'OK';
+    if (msg.contains('disabled')) return 'Off';
+    if (msg.contains('unavailable') || msg.contains('skipped')) {
+      return 'Unavailable';
+    }
+    if (msg.contains('closed')) return 'Closed';
+    if (msg.isEmpty) return '—';
+    return 'Idle';
   }
 }
 
@@ -422,40 +449,128 @@ class _Controls extends ConsumerWidget {
   }
 }
 
-class _ActivityPanel extends StatelessWidget {
-  const _ActivityPanel({
-    required this.receiving,
-    this.lastSampleAt,
+class _SignalPreviewCard extends StatelessWidget {
+  const _SignalPreviewCard({
+    required this.sessionActive,
+    required this.snapshot,
   });
 
-  final bool receiving;
-  final DateTime? lastSampleAt;
+  final bool sessionActive;
+  final LiveEegPlotSnapshot snapshot;
 
   @override
   Widget build(BuildContext context) {
-    final hasSample = lastSampleAt != null;
-    final active = receiving && hasSample;
+    final overallCq = snapshot.latestOverallCq;
+    final tier = snapshot.latestTier;
+    final hasCq = snapshot.hasSamples && overallCq > 0;
 
-    return Row(
-      children: [
-        if (active)
-          const SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          )
-        else
-          Icon(
-            Icons.radio_button_unchecked,
-            size: 20,
-            color: Colors.grey.shade600,
-          ),
-        const SizedBox(width: 12),
-        Text(
-          active ? 'Receiving' : 'Idle',
-          style: Theme.of(context).textTheme.bodyLarge,
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Signal preview',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                _CqReadoutChip(
+                  overallCq: overallCq,
+                  tier: tier,
+                  active: sessionActive && snapshot.hasSamples,
+                  hasCq: hasCq,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (!sessionActive && !snapshot.hasSamples)
+              Row(
+                children: [
+                  Icon(
+                    Icons.radio_button_unchecked,
+                    size: 18,
+                    color: Colors.grey.shade600,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Idle — connect headset for live 14-ch EEG and contact quality',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                ],
+              )
+            else ...[
+              EegStackedLanePlot(
+                snapshot: snapshot,
+                streaming: sessionActive,
+                height: 184,
+              ),
+              const SizedBox(height: 8),
+              ContactQualityHistoryStrip(
+                cqHistoryTiers: snapshot.cqHistoryTiers,
+                cqHistoryChannelTiers: snapshot.cqHistoryChannelTiers,
+                height: 40,
+              ),
+              const SizedBox(height: 10),
+              ContactQualityHeadMap(
+                channelGrades: snapshot.latestChannelGrades,
+                overallCq: overallCq,
+                height: 128,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Per-electrode Contact Quality (14 sensors · 2 Hz refresh)',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Colors.grey.shade600,
+                    ),
+              ),
+            ],
+          ],
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _CqReadoutChip extends StatelessWidget {
+  const _CqReadoutChip({
+    required this.overallCq,
+    required this.tier,
+    required this.active,
+    required this.hasCq,
+  });
+
+  final int overallCq;
+  final ContactQualityTier tier;
+  final bool active;
+  final bool hasCq;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = active ? tier.color : Colors.grey.shade300;
+    final fg = active ? tier.labelColor : Colors.black87;
+    final text = active
+        ? (hasCq ? 'CQ $overallCq · ${tier.label}' : 'CQ 0 · ${tier.label}')
+        : 'CQ —';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w700,
+            ),
+      ),
     );
   }
 }
@@ -484,8 +599,8 @@ class _DeviceList extends ConsumerWidget {
           ),
           subtitle: Text(
             scanning.active
-                ? 'Looking for EPOC / Epoc X advertising names'
-                : 'Power the headset, wear it nearby, then scan again',
+                ? 'Active BLE scan for EPOC X (81072f40 / EPOCX name)'
+                : 'Unplug USB receiver/charger, power headset on, then scan again',
           ),
         ),
       );

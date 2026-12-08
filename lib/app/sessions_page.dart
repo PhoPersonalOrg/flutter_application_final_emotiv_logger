@@ -1,10 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../sessions/dropbox_config.dart';
+import '../sessions/background_transfer.dart';
 import '../sessions/server_bookmark.dart';
 import '../sessions/session_library.dart';
-import '../sessions/session_transfer.dart';
 import 'bookmarks_page.dart';
 import 'providers.dart';
 import 'settings_page.dart';
@@ -17,7 +18,10 @@ String _formatStarted(DateTime? dt) {
       '${two(l.hour)}:${two(l.minute)}';
 }
 
-/// Lists prior CSV sessions and transfers them via SFTP/SMB/Dropbox.
+/// Lists prior CSV sessions and transfers them asynchronously via SFTP/SMB/Dropbox.
+///
+/// Local CSV files are always retained on device; only explicit user [Delete]
+/// removes local sessions.
 class SessionsPage extends ConsumerStatefulWidget {
   const SessionsPage({super.key});
 
@@ -32,6 +36,16 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
   @override
   Widget build(BuildContext context) {
     final sessionsAsync = ref.watch(sessionListProvider);
+    final transferState = ref.watch(backgroundTransferProvider);
+
+    ref.listen<BackgroundTransferState>(backgroundTransferProvider, (prev, next) {
+      final report = next.lastReport;
+      if (report != null && !identical(prev?.lastReport, report) && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(report.summaryLine())),
+        );
+      }
+    });
 
     return Scaffold(
       appBar: AppBar(
@@ -81,79 +95,88 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
           ],
         ],
       ),
-      body: sessionsAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Error: $e')),
-        data: (sessions) {
-          if (sessions.isEmpty) {
-            return RefreshIndicator(
-              onRefresh: () =>
-                  ref.read(sessionListProvider.notifier).refresh(),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: const [
-                  SizedBox(height: 120),
-                  Center(
-                    child: Text(
-                      'No recording sessions yet.\nConnect a headset on the Record tab.',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-
-          return RefreshIndicator(
-            onRefresh: () => ref.read(sessionListProvider.notifier).refresh(),
-            child: ListView.builder(
-              itemCount: sessions.length,
-              itemBuilder: (context, i) {
-                final s = sessions[i];
-                final selected = _selected.contains(s.path);
-                final subtitle = [
-                  _formatStarted(s.startedAt),
-                  s.sizeLabel,
-                  if (s.isActive) 'recording',
-                ].join(' · ');
-
-                return ListTile(
-                  leading: _selectMode
-                      ? Checkbox(
-                          value: selected,
-                          onChanged: s.isActive
-                              ? null
-                              : (v) => _toggle(s.path, v ?? false),
-                        )
-                      : Icon(
-                          s.isActive
-                              ? Icons.fiber_manual_record
-                              : Icons.folder,
-                          color: s.isActive ? Colors.red : null,
+      body: Column(
+        children: [
+          if (transferState.hasVisibleBanner)
+            _BackgroundTransferBanner(state: transferState),
+          Expanded(
+            child: sessionsAsync.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('Error: $e')),
+              data: (sessions) {
+                if (sessions.isEmpty) {
+                  return RefreshIndicator(
+                    onRefresh: () =>
+                        ref.read(sessionListProvider.notifier).refresh(),
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      children: const [
+                        SizedBox(height: 120),
+                        Center(
+                          child: Text(
+                            'No recording sessions yet.\nConnect a headset on the Record tab.',
+                            textAlign: TextAlign.center,
+                          ),
                         ),
-                  title: Text(s.deviceName),
-                  subtitle: Text('$subtitle\n${s.folderName}'),
-                  isThreeLine: true,
-                  enabled: !s.isActive || !_selectMode,
-                  onTap: () {
-                    if (_selectMode) {
-                      if (!s.isActive) _toggle(s.path, !selected);
-                      return;
-                    }
-                    _showSessionActions(s);
-                  },
-                  onLongPress: () {
-                    if (s.isActive) return;
-                    setState(() {
-                      _selectMode = true;
-                      _selected.add(s.path);
-                    });
-                  },
+                      ],
+                    ),
+                  );
+                }
+
+                return RefreshIndicator(
+                  onRefresh: () =>
+                      ref.read(sessionListProvider.notifier).refresh(),
+                  child: ListView.builder(
+                    itemCount: sessions.length,
+                    itemBuilder: (context, i) {
+                      final s = sessions[i];
+                      final selected = _selected.contains(s.path);
+                      final subtitle = [
+                        _formatStarted(s.startedAt),
+                        s.sizeLabel,
+                        if (s.isActive) 'recording',
+                      ].join(' · ');
+
+                      return ListTile(
+                        leading: _selectMode
+                            ? Checkbox(
+                                value: selected,
+                                onChanged: s.isActive
+                                    ? null
+                                    : (v) => _toggle(s.path, v ?? false),
+                              )
+                            : Icon(
+                                s.isActive
+                                    ? Icons.fiber_manual_record
+                                    : Icons.folder,
+                                color: s.isActive ? Colors.red : null,
+                              ),
+                        title: Text(s.deviceName),
+                        subtitle: Text('$subtitle\n${s.folderName}'),
+                        isThreeLine: true,
+                        enabled: !s.isActive || !_selectMode,
+                        onTap: () {
+                          if (_selectMode) {
+                            if (!s.isActive) _toggle(s.path, !selected);
+                            return;
+                          }
+                          _showSessionActions(s);
+                        },
+                        onLongPress: () {
+                          if (s.isActive) return;
+                          setState(() {
+                            _selectMode = true;
+                            _selected.add(s.path);
+                          });
+                        },
+                      );
+                    },
+                  ),
                 );
               },
             ),
-          );
-        },
+          ),
+        ],
       ),
     );
   }
@@ -250,42 +273,6 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
     await ref.read(sessionListProvider.notifier).refresh();
   }
 
-  Future<void> _promptNoDestinations() async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('No transfer destinations'),
-        content: const Text(
-          'Connect Dropbox in Settings or add an SFTP/SMB bookmark.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'settings'),
-            child: const Text('Settings'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'bookmark'),
-            child: const Text('Add bookmark'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    if (action == 'bookmark') {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const BookmarksPage()),
-      );
-    } else if (action == 'settings') {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
-      );
-    }
-  }
-
   /// Upload every finished session to every ready destination (Dropbox + bookmarks
   /// with a remembered password). Bookmarks without a password are reported skipped.
   Future<void> _syncAll() async {
@@ -353,7 +340,8 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
               ],
               const SizedBox(height: 12),
               const Text(
-                'Identical files already on Dropbox/SMB are skipped.',
+                'Identical files already on Dropbox/SMB are skipped. '
+                'Transfers run in the background.',
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
             ],
@@ -373,12 +361,71 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
     );
     if (confirmed != true || !mounted) return;
 
-    await _runMultiDestinationSync(
-      sessionPaths: paths,
-      includeDropbox: dropboxLinked,
-      bookmarks: readyBookmarks,
-      skippedDestinations: skippedNoPassword,
+    final notifier = ref.read(backgroundTransferProvider.notifier);
+    if (dropboxLinked) {
+      final remoteRoot = ref.read(settingsProvider).dropboxRemoteRoot;
+      notifier.enqueueDropbox(sessionPaths: paths, remoteRoot: remoteRoot);
+    }
+    for (final entry in readyBookmarks) {
+      notifier.enqueueBookmark(
+        bookmark: entry.bookmark,
+        password: entry.password,
+        sessionPaths: paths,
+      );
+    }
+
+    final queued = [
+      if (dropboxLinked) 'Dropbox',
+      ...readyBookmarks.map((e) => e.bookmark.name),
+    ];
+    final skipNote = skippedNoPassword.isEmpty
+        ? ''
+        : '; skipped ${skippedNoPassword.join(', ')} (no password)';
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Queued sync of ${paths.length} session'
+          '${paths.length == 1 ? '' : 's'} to ${queued.join(', ')}$skipNote',
+        ),
+      ),
     );
+  }
+
+  Future<void> _promptNoDestinations() async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('No transfer destinations'),
+        content: const Text(
+          'Connect Dropbox in Settings or add an SFTP/SMB bookmark.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'settings'),
+            child: const Text('Settings'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'bookmark'),
+            child: const Text('Add bookmark'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'bookmark') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const BookmarksPage()),
+      );
+    } else if (action == 'settings') {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
+      );
+    }
   }
 
   Future<void> _transferSelected() async {
@@ -395,14 +442,14 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
       return;
     }
 
-    ServerBookmark? chosen =
-        hasBookmarks ? (bookmarkState.lastUsed ?? bookmarkState.bookmarks.first) : null;
+    ServerBookmark? chosen = hasBookmarks
+        ? (bookmarkState.lastUsed ?? bookmarkState.bookmarks.first)
+        : null;
     var password = '';
     if (chosen != null && chosen.rememberPassword) {
-      password = await ref
-              .read(bookmarkStoreProvider.notifier)
-              .readPassword(chosen.id) ??
-          '';
+      password =
+          await ref.read(bookmarkStoreProvider.notifier).readPassword(chosen.id) ??
+              '';
     }
 
     if (!mounted) return;
@@ -419,326 +466,161 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
     );
     if (result == null || !mounted) return;
 
+    // Exit selection mode immediately and run the upload asynchronously in the
+    // background so navigation and recording are never blocked.
+    setState(() {
+      _selected.clear();
+      _selectMode = false;
+    });
+
     if (result.useDropbox) {
-      await _runDropboxTransfer(sessionPaths: paths);
+      final remoteRoot = ref.read(settingsProvider).dropboxRemoteRoot;
+      ref.read(backgroundTransferProvider.notifier).enqueueDropbox(
+            sessionPaths: paths,
+            remoteRoot: remoteRoot,
+          );
       return;
     }
 
     final bookmark = result.bookmark!;
-    await ref.read(bookmarkStoreProvider.notifier).setLastUsed(bookmark.id);
-    await _runTransfer(
-      bookmark: bookmark,
-      password: result.password,
-      sessionPaths: paths,
-      rememberPassword: result.rememberPassword,
-    );
-  }
-
-  Future<void> _runDropboxTransfer({required List<String> sessionPaths}) async {
-    var cancelled = false;
-    final progress = ValueNotifier<_SyncUiProgress>(
-      const _SyncUiProgress(destination: 'Dropbox'),
-    );
-    final remoteRoot = ref.read(settingsProvider).dropboxRemoteRoot;
-
-    _showTransferProgressDialog(
-      title: 'Uploading to Dropbox',
-      progress: progress,
-      onCancel: () => cancelled = true,
-    );
-
-    String? error;
-    var skippedFiles = 0;
-    try {
-      if (!DropboxConfig.isConfigured) {
-        throw StateError('Dropbox app key not configured (see README)');
-      }
-      await ref.read(dropboxSyncProvider).uploadSessions(
-            sessionPaths,
-            remoteRoot: remoteRoot,
-            isCancelled: () => cancelled,
-            onProgress: (p) {
-              if (p.skipped) skippedFiles++;
-              progress.value = _SyncUiProgress(
-                destination: 'Dropbox',
-                file: p,
-              );
-            },
-          );
-    } on TransferCancelled {
-      error = 'Cancelled';
-    } catch (e) {
-      error = '$e';
-    }
-
-    progress.dispose();
-    if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-    if (!mounted) return;
-
-    if (error == null && !cancelled) {
-      final skipNote =
-          skippedFiles > 0 ? ' ($skippedFiles identical file(s) skipped)' : '';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Uploaded ${sessionPaths.length} session'
-            '${sessionPaths.length == 1 ? '' : 's'} to Dropbox$skipNote',
-          ),
-        ),
-      );
-      setState(() {
-        _selected.clear();
-        _selectMode = false;
-      });
-    } else if (error != null && error != 'Cancelled') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Dropbox upload failed: $error')),
+    if (result.rememberPassword) {
+      unawaited(
+        ref.read(bookmarkStoreProvider.notifier).upsert(
+              bookmark.copyWith(rememberPassword: true),
+              password: result.password,
+            ),
       );
     }
-  }
-
-  Future<void> _runTransfer({
-    required ServerBookmark bookmark,
-    required String password,
-    required List<String> sessionPaths,
-    required bool rememberPassword,
-  }) async {
-    if (rememberPassword) {
-      await ref.read(bookmarkStoreProvider.notifier).upsert(
-            bookmark.copyWith(rememberPassword: true),
-            password: password,
-          );
-    }
-
-    var cancelled = false;
-    final progress = ValueNotifier<_SyncUiProgress>(
-      _SyncUiProgress(destination: bookmark.name),
-    );
-
-    _showTransferProgressDialog(
-      title: 'Transferring',
-      progress: progress,
-      onCancel: () => cancelled = true,
-    );
-
-    String? error;
-    var skippedFiles = 0;
-    try {
-      await SessionTransfer.uploadSessions(
-        bookmark: bookmark,
-        password: password,
-        sessionPaths: sessionPaths,
-        isCancelled: () => cancelled,
-        onProgress: (p) {
-          if (p.skipped) skippedFiles++;
-          progress.value = _SyncUiProgress(
-            destination: bookmark.name,
-            file: p,
-          );
-        },
-      );
-    } on TransferCancelled {
-      error = 'Cancelled';
-    } catch (e) {
-      error = '$e';
-    }
-
-    progress.dispose();
-    if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-    if (!mounted) return;
-
-    if (error == null && !cancelled) {
-      final skipNote =
-          skippedFiles > 0 ? ' ($skippedFiles identical file(s) skipped)' : '';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Transferred ${sessionPaths.length} session'
-            '${sessionPaths.length == 1 ? '' : 's'} to ${bookmark.name}$skipNote',
-          ),
-        ),
-      );
-      setState(() {
-        _selected.clear();
-        _selectMode = false;
-      });
-    } else if (error != null && error != 'Cancelled') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Transfer failed: $error')),
-      );
-    }
-  }
-
-  Future<void> _runMultiDestinationSync({
-    required List<String> sessionPaths,
-    required bool includeDropbox,
-    required List<({ServerBookmark bookmark, String password})> bookmarks,
-    required List<String> skippedDestinations,
-  }) async {
-    var cancelled = false;
-    final progress = ValueNotifier<_SyncUiProgress>(
-      const _SyncUiProgress(destination: 'Starting…'),
-    );
-
-    _showTransferProgressDialog(
-      title: 'Sync All',
-      progress: progress,
-      onCancel: () => cancelled = true,
-    );
-
-    final synced = <String>[];
-    final failed = <String>[];
-    var skippedFiles = 0;
-    final remoteRoot = ref.read(settingsProvider).dropboxRemoteRoot;
-
-    void onFileProgress(String destination, TransferProgress p) {
-      if (p.skipped) skippedFiles++;
-      progress.value = _SyncUiProgress(destination: destination, file: p);
-    }
-
-    if (includeDropbox && !cancelled) {
-      progress.value = const _SyncUiProgress(destination: 'Dropbox');
-      try {
-        if (!DropboxConfig.isConfigured) {
-          throw StateError('Dropbox app key not configured (see README)');
-        }
-        await ref.read(dropboxSyncProvider).uploadSessions(
-              sessionPaths,
-              remoteRoot: remoteRoot,
-              isCancelled: () => cancelled,
-              onProgress: (p) => onFileProgress('Dropbox', p),
-            );
-        synced.add('Dropbox');
-      } on TransferCancelled {
-        cancelled = true;
-      } catch (e) {
-        failed.add('Dropbox ($e)');
-      }
-    }
-
-    for (final entry in bookmarks) {
-      if (cancelled) break;
-      final label = entry.bookmark.name;
-      progress.value = _SyncUiProgress(destination: label);
-      try {
-        await SessionTransfer.uploadSessions(
-          bookmark: entry.bookmark,
-          password: entry.password,
-          sessionPaths: sessionPaths,
-          isCancelled: () => cancelled,
-          onProgress: (p) => onFileProgress(label, p),
+    unawaited(ref.read(bookmarkStoreProvider.notifier).setLastUsed(bookmark.id));
+    ref.read(backgroundTransferProvider.notifier).enqueueBookmark(
+          bookmark: bookmark,
+          password: result.password,
+          sessionPaths: paths,
         );
-        synced.add(label);
-      } on TransferCancelled {
-        cancelled = true;
-        break;
-      } catch (e) {
-        failed.add('$label ($e)');
-      }
-    }
-
-    progress.dispose();
-    if (mounted && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-    if (!mounted || cancelled) return;
-
-    final parts = <String>[];
-    if (synced.isNotEmpty) {
-      parts.add('Synced to ${synced.join(', ')}');
-    }
-    if (skippedDestinations.isNotEmpty) {
-      parts.add(
-        'skipped ${skippedDestinations.join(', ')} (no password)',
-      );
-    }
-    if (skippedFiles > 0) {
-      parts.add('$skippedFiles identical file(s) already present');
-    }
-    if (failed.isNotEmpty) {
-      parts.add('failed: ${failed.join('; ')}');
-    }
-    if (parts.isEmpty) {
-      parts.add('Nothing to sync');
-    }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(parts.join('; '))),
-    );
-  }
-
-  void _showTransferProgressDialog({
-    required String title,
-    required ValueNotifier<_SyncUiProgress> progress,
-    required VoidCallback onCancel,
-  }) {
-    if (!mounted) return;
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        return ValueListenableBuilder<_SyncUiProgress>(
-          valueListenable: progress,
-          builder: (ctx, ui, _) {
-            final p = ui.file;
-            return AlertDialog(
-              title: Text(title),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(ui.destination),
-                  if (p == null)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 8),
-                      child: Text('Connecting…'),
-                    )
-                  else ...[
-                    Text(p.sessionFolder),
-                    Text(
-                      p.fileName.isEmpty
-                          ? 'Finishing…'
-                          : p.skipped
-                              ? '${p.fileName} skipped '
-                                  '(${p.fileIndex}/${p.fileCount})'
-                              : '${p.fileName} '
-                                  '(${p.fileIndex}/${p.fileCount})',
-                    ),
-                    const SizedBox(height: 12),
-                    LinearProgressIndicator(
-                      value: p.skipped
-                          ? 1
-                          : (p.bytesTotal > 0 ? p.fraction : null),
-                    ),
-                  ],
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: onCancel,
-                  child: const Text('Cancel'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
   }
 }
 
-class _SyncUiProgress {
-  const _SyncUiProgress({
-    required this.destination,
-    this.file,
-  });
+class _BackgroundTransferBanner extends ConsumerWidget {
+  const _BackgroundTransferBanner({required this.state});
 
-  final String destination;
-  final TransferProgress? file;
+  final BackgroundTransferState state;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notifier = ref.read(backgroundTransferProvider.notifier);
+    if (state.isRunning) {
+      final p = state.progress;
+      final queuedSuffix =
+          state.queuedJobs > 0 ? ' (+${state.queuedJobs} queued)' : '';
+      final detail = p == null
+          ? 'Connecting…'
+          : (p.error != null
+              ? 'Error on ${p.fileName.isEmpty ? p.sessionFolder : "${p.sessionFolder}/${p.fileName}"} — continuing…'
+              : (p.fileName.isEmpty
+                  ? '${p.sessionFolder} · finishing…'
+                  : p.skipped
+                      ? '${p.sessionFolder}/${p.fileName} skipped (${p.fileIndex}/${p.fileCount})'
+                      : '${p.sessionFolder}/${p.fileName} (${p.fileIndex}/${p.fileCount})'));
+
+      return Card(
+        margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Uploading to ${state.activeDestination ?? "server"}$queuedSuffix',
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: notifier.cancelActive,
+                    child: const Text('Cancel'),
+                  ),
+                ],
+              ),
+              Text(
+                detail,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 6),
+              LinearProgressIndicator(
+                value: (p != null && p.bytesTotal > 0) ? p.fraction : null,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final report = state.lastReport;
+    if (report == null) return const SizedBox.shrink();
+
+    final hasIssues = report.hasFailures || report.cancelled;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      color: hasIssues ? Colors.orange.shade50 : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                hasIssues
+                    ? Icons.warning_amber_rounded
+                    : Icons.check_circle_outline,
+                size: 20,
+                color: hasIssues
+                    ? Colors.orange.shade900
+                    : Colors.green.shade700,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    report.summaryLine(),
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  if (report.failures.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        report.failures
+                            .skip(1)
+                            .take(2)
+                            .map((f) => f.label)
+                            .join('\n'),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: notifier.dismissReport,
+              icon: const Icon(Icons.close, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _TransferDialogResult {
@@ -869,7 +751,7 @@ class _TransferConfirmDialogState extends State<_TransferConfirmDialog> {
             const Padding(
               padding: EdgeInsets.only(top: 12),
               child: Text(
-                'Uploads into your Dropbox App Folder (see Settings for path).',
+                'Uploads in background to your Dropbox App Folder (local files are kept).',
                 style: TextStyle(fontSize: 12, color: Colors.black54),
               ),
             ),
@@ -895,7 +777,7 @@ class _TransferConfirmDialogState extends State<_TransferConfirmDialog> {
               ),
             );
           },
-          child: const Text('Transfer'),
+          child: const Text('Transfer in background'),
         ),
       ],
     );
