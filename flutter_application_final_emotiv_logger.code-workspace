@@ -1,6 +1,7 @@
 {
   "folders": [
     {
+      "name": "flutter_application_final_emotiv_logger",
       "path": "."
     }
   ],
@@ -34,6 +35,14 @@
       "reloadButton": "↻",
       "loadNpmCommands": false,
       "commands": [
+        {
+          "name": "$(rocket) Release",
+          "color": "#f14c4c",
+          "tooltip": "Run scripts/run_release.sh (release mode + .env + BUILD_TIME)",
+          "singleInstance": true,
+          "focus": true,
+          "command": "./scripts/run_release.sh"
+        },
         {
           "name": "$(tools) Build",
           "color": "#ed9600",
