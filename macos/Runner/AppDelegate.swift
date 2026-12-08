@@ -27,40 +27,107 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
-    hideMainWindow(changePolicy: false)
+    // Do NOT call super.applicationDidFinishLaunching — FlutterAppDelegate does
+    // not implement that ObjC selector, and the call crashes before our setup.
+    NSLog("[MenuBar] didFinishLaunching policy=%d", NSApp.activationPolicy().rawValue)
+
+    // Menu-bar agents have no visible windows; without this, macOS TAL kills the
+    // process shortly after launch and the status item disappears with it.
+    ProcessInfo.processInfo.disableAutomaticTermination("Emotiv menu-bar agent")
+    ProcessInfo.processInfo.disableSuddenTermination()
+
     setupPopover()
     setupMethodChannel()
-    // Create the status item last. setActivationPolicy removes existing items.
-    rebuildStatusItem()
-    super.applicationDidFinishLaunching(notification)
+
+    // LSUIElement=true → already .accessory at launch. Do NOT call
+    // setActivationPolicy(.accessory) here: on macOS 26 that conflict can get the
+    // status item permanently blocked by Control Center.
+    mainFlutterWindow?.orderOut(nil)
+    rebuildStatusItem(reason: "didFinishLaunching")
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      self?.logStatusItemHealth(reason: "t+1.5s")
+    }
   }
 
   /// AppKit drops NSStatusItems whenever the activation policy changes.
-  private func rebuildStatusItem() {
+  private func rebuildStatusItem(reason: String) {
     if let statusItem {
       NSStatusBar.system.removeStatusItem(statusItem)
       self.statusItem = nil
     }
-    setupStatusItem()
+    setupStatusItem(reason: reason)
   }
 
-  private func setupStatusItem() {
+  private func setupStatusItem(reason: String) {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    if let button = item.button {
+    // Set autosaveName before isVisible so Control Center restores the right slot.
+    // Fresh autosave identity — macOS 26 Control Center can permanently block a
+    // prior name after LSUIElement/activation-policy conflicts during development.
+    if #available(macOS 10.12, *) {
+      item.autosaveName = "EmotivEEGStatusZ9"
+    }
+
+    guard let button = item.button else {
+      NSLog("[MenuBar] status item button nil reason=%@", reason)
+      item.isVisible = true
+      statusItem = item
+      return
+    }
+
+    button.title = "EEG"
+    button.imagePosition = .imageLeading
+    let symbolNames = [
+      "waveform.path.ecg",
+      "antenna.radiowaves.left.and.right",
+      "brain.head.profile",
+      "circle.fill",
+    ]
+    for name in symbolNames {
       if let image = NSImage(
-        systemSymbolName: "brain.head.profile",
+        systemSymbolName: name,
         accessibilityDescription: "Emotiv Acquisition"
       ) {
-        image.isTemplate = true
-        button.image = image
-      } else {
-        button.title = "EEG"
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        let configured = image.withSymbolConfiguration(config) ?? image
+        configured.isTemplate = true
+        button.image = configured
+        break
       }
-      button.toolTip = "Emotiv Acquisition"
-      button.target = self
-      button.action = #selector(togglePopover(_:))
     }
+
+    button.toolTip = "Emotiv Acquisition"
+    button.setAccessibilityTitle("Emotiv Acquisition")
+    button.setAccessibilityLabel("Emotiv Acquisition EEG")
+    button.target = self
+    button.action = #selector(togglePopover(_:))
+    button.isEnabled = true
+    button.appearsDisabled = false
+
+    button.sizeToFit()
+    item.length = max(button.fittingSize.width + 12, 44)
+    item.isVisible = true
     statusItem = item
+
+    logStatusItemHealth(reason: reason)
+  }
+
+  private func logStatusItemHealth(reason: String) {
+    guard let item = statusItem else {
+      NSLog("[MenuBar] health reason=%@ statusItem=nil", reason)
+      return
+    }
+    let button = item.button
+    let window = button?.window
+    NSLog(
+      "[MenuBar] health reason=%@ visible=%d title=%@ length=%.1f buttonWindow=%@ frame=%@",
+      reason,
+      item.isVisible,
+      button?.title ?? "",
+      item.length,
+      window == nil ? "nil" : "ok",
+      window.map { NSStringFromRect($0.frame) } ?? "nil"
+    )
   }
 
   private func setupPopover() {
@@ -79,6 +146,10 @@ class AppDelegate: FlutterAppDelegate {
     guard
       let controller = mainFlutterWindow?.contentViewController as? FlutterViewController
     else {
+      NSLog("[MenuBar] setupMethodChannel skipped: no FlutterViewController")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        self?.setupMethodChannel()
+      }
       return
     }
     let channel = FlutterMethodChannel(
@@ -98,16 +169,24 @@ class AppDelegate: FlutterAppDelegate {
         self?.showMainWindow(notifyDart: false)
         result(nil)
       case "hideWindow":
+        // Policy flip only when leaving .regular (after Open Window). Hide while
+        // already accessory must not call setActivationPolicy — that drops items.
         self?.hideMainWindow(changePolicy: true)
         result(nil)
       case "ensureStatusItem":
-        self?.rebuildStatusItem()
+        if self?.statusItem == nil {
+          self?.rebuildStatusItem(reason: "dart-ensureStatusItem")
+        } else {
+          self?.statusItem?.isVisible = true
+          self?.logStatusItemHealth(reason: "dart-ensureStatusItem-existing")
+        }
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }
     }
     menuBarChannel = channel
+    NSLog("[MenuBar] method channel registered")
   }
 
   private func applyStatus(_ args: [String: Any]) {
@@ -153,9 +232,10 @@ class AppDelegate: FlutterAppDelegate {
 
   private func showMainWindow(notifyDart: Bool) {
     popover?.performClose(nil)
-    // Policy change destroys the status item; recreate it immediately after.
-    NSApp.setActivationPolicy(.regular)
-    rebuildStatusItem()
+    if NSApp.activationPolicy() != .regular {
+      NSApp.setActivationPolicy(.regular)
+      rebuildStatusItem(reason: "showMainWindow-policy")
+    }
     NSApp.activate(ignoringOtherApps: true)
     if let window = mainFlutterWindow {
       window.collectionBehavior.insert(.moveToActiveSpace)
@@ -170,9 +250,11 @@ class AppDelegate: FlutterAppDelegate {
   private func hideMainWindow(changePolicy: Bool) {
     popover?.performClose(nil)
     mainFlutterWindow?.orderOut(nil)
-    if changePolicy {
+    // Only flip policy when leaving .regular. Accessory→accessory is a no-op
+    // that still destroys every NSStatusItem if we call setActivationPolicy.
+    if changePolicy, NSApp.activationPolicy() == .regular {
       NSApp.setActivationPolicy(.accessory)
-      rebuildStatusItem()
+      rebuildStatusItem(reason: "hideMainWindow-policy")
     }
   }
 }

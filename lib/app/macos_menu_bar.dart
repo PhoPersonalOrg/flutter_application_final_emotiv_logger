@@ -41,9 +41,9 @@ class MacosMenuBarController with WindowListener {
     windowManager.addListener(this);
     _channel.setMethodCallHandler(_onNativeCall);
     _initialized = true;
-    // Do not call setSkipTaskbar: it changes NSApplication activation policy
-    // and AppKit removes the status item. Native hide/show owns the Dock.
-    await _invoke('hideWindow');
+    // Never call setSkipTaskbar — it flips NSApplication activation policy and
+    // AppKit removes the status item. Native show/hide owns Dock policy.
+    // Only ask native to create the item if it is missing — do not thrash.
     await _invoke('ensureStatusItem');
   }
 
@@ -81,6 +81,7 @@ class MacosMenuBarController with WindowListener {
   Future<void> hideWindow() async {
     if (!Platform.isMacOS) return;
     await windowManager.hide();
+    // Native only flips accessory←regular when currently .regular.
     await _invoke('hideWindow');
   }
 

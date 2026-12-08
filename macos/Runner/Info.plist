@@ -36,6 +36,12 @@
 	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<!-- Required on macOS 26+ for Control Center to host NSStatusItem from a .app.
+	     Dock still appears when we setActivationPolicy(.regular) for Open Window. -->
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMainNibFile</key>
