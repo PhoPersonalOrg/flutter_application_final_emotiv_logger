@@ -1,20 +1,36 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'acquisition/background_disconnect_notifications.dart';
+import 'app/macos_menu_bar.dart';
 import 'app/root_shell.dart';
+import 'app/save_directory_access.dart';
+import 'app/settings.dart';
 import 'sessions/dropbox_sync.dart';
 import 'sessions/session_recovery.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // Required before runApp for TaskHandler ↔ UI communication on Android.
-  FlutterForegroundTask.initCommunicationPort();
+  if (Platform.isAndroid) {
+    FlutterForegroundTask.initCommunicationPort();
+  }
+  if (Platform.isMacOS) {
+    await MacosMenuBarController.instance.ensureInitialized();
+  }
   await BackgroundDisconnectNotifications.instance.ensureInitialized();
   await DropboxSync.initIfConfigured();
+  // Re-enter sandbox access for the picked save folder before recovery/UI.
+  if (Platform.isMacOS) {
+    try {
+      final settings = await AppSettingsRepository().load();
+      await SaveDirectoryAccess.ensureAccess(settings.saveDirectory);
+    } catch (_) {}
+  }
   // Salvage crash-interrupted CSV/XDF without blocking first frame.
   unawaited(() async {
     try {

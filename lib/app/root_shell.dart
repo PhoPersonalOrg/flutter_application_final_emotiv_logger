@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'home_page.dart';
+import 'macos_menu_bar.dart';
 import 'providers.dart';
 import 'sessions_page.dart';
 
@@ -22,6 +25,10 @@ class _RootShellState extends ConsumerState<RootShell> {
     // Ensure the disconnect-alert coordinator is alive for the app lifetime.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(backgroundDisconnectAlertProvider);
+      if (Platform.isMacOS) {
+        MacosMenuBarController.instance
+            .attachSession(ref.read(acquisitionSessionProvider));
+      }
     });
   }
 
@@ -36,6 +43,13 @@ class _RootShellState extends ConsumerState<RootShell> {
   Widget build(BuildContext context) {
     // Keep the provider watched so it is not disposed while the shell lives.
     ref.watch(backgroundDisconnectAlertProvider);
+    if (Platform.isMacOS) {
+      ref.listen(acquisitionStateProvider, (prev, next) {
+        next.whenData(
+          MacosMenuBarController.instance.syncFromAcquisitionState,
+        );
+      });
+    }
     return Scaffold(
       body: IndexedStack(
         index: _index,

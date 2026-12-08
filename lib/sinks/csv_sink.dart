@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../app/save_directory_access.dart';
 import '../app/save_directory_policy.dart';
 import '../decode/crypto_codec.dart';
 import '../decode/device_identity.dart';
@@ -66,7 +67,11 @@ class CsvSink {
         );
 
     // iOS: ignore custom paths (File Provider / picker paths are not durable).
-    final preferred = effectiveSaveDirectory(saveDirectory);
+    // macOS: re-enter security-scoped access for the bookmarked folder.
+    var preferred = effectiveSaveDirectory(saveDirectory);
+    if (preferred != null) {
+      preferred = await SaveDirectoryAccess.ensureAccess(preferred);
+    }
 
     Object? customError;
     if (preferred != null) {

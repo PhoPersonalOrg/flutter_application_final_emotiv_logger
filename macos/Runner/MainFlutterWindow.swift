@@ -10,6 +10,9 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    // Stay hidden until the menu-bar popover asks to open the full window.
+    orderOut(nil)
+
     super.awakeFromNib()
   }
 }

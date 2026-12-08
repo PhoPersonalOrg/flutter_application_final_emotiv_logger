@@ -8,6 +8,37 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('BleFsmPolicy', () {
+    test('canSplit only while Streaming', () {
+      expect(BleFsmPolicy.canSplit(const AcquisitionIdle()), isFalse);
+      expect(
+        BleFsmPolicy.canSplit(
+          const AcquisitionPreparing(deviceName: 'x', sessionDir: ''),
+        ),
+        isFalse,
+      );
+      expect(
+        BleFsmPolicy.canSplit(
+          const AcquisitionStreaming(
+            deviceName: 'x',
+            sessionDir: '/tmp/session',
+            health: AcquisitionHealth(),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        BleFsmPolicy.canSplit(
+          const AcquisitionReconnecting(
+            deviceName: 'x',
+            attempt: 1,
+            nextRetryIn: Duration(seconds: 1),
+            health: AcquisitionHealth(),
+          ),
+        ),
+        isFalse,
+      );
+    });
+
     test('canHandleLinkLost only for Streaming and Reconnecting', () {
       expect(
         BleFsmPolicy.canHandleLinkLost(

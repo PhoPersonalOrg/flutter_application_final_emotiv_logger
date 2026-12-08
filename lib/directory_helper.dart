@@ -5,6 +5,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'app/save_directory_access.dart';
+
 class DirectoryHelper {
   /// Request storage permissions with better Android version handling
   static Future<bool> requestStoragePermission() async {
@@ -71,6 +73,10 @@ class DirectoryHelper {
 	  // until saveDirectory can consume SAF content:// URIs from pickDirectory().
 	  // ignore: deprecated_member_use
 	  final String? selectedDirectory = await FilePicker.getDirectoryPath();
+	  // Mint the sandbox bookmark immediately while the open-panel grant holds.
+	  if (selectedDirectory != null && Platform.isMacOS) {
+		await SaveDirectoryAccess.persistPickedDirectory(selectedDirectory);
+	  }
 	  return selectedDirectory;
 	} catch (e) {
 	  debugPrint("Error selecting directory: $e");

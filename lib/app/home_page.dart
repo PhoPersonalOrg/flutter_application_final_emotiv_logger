@@ -47,15 +47,18 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Future<void> _ensurePermissions() async {
-    final permissions = <Permission>[
-      Permission.bluetooth,
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.locationWhenInUse,
-      // Background disconnect alert (iOS + Android 13+).
-      Permission.notification,
-    ];
-    await permissions.request();
+    // permission_handler has no macOS plugin; BT/location use Info.plist prompts.
+    if (!Platform.isMacOS) {
+      final permissions = <Permission>[
+        Permission.bluetooth,
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        Permission.locationWhenInUse,
+        // Background disconnect alert (iOS + Android 13+).
+        Permission.notification,
+      ];
+      await permissions.request();
+    }
     await BackgroundDisconnectNotifications.instance.requestPermissions();
   }
 
@@ -444,6 +447,12 @@ class _Controls extends ConsumerWidget {
             onPressed: () => session.disconnect(),
             icon: const Icon(Icons.link_off),
             label: const Text('Stop'),
+          ),
+        if (state is AcquisitionStreaming)
+          FilledButton.tonalIcon(
+            onPressed: () => session.splitRecording(),
+            icon: const Icon(Icons.call_split),
+            label: const Text('Split'),
           ),
       ],
     );
