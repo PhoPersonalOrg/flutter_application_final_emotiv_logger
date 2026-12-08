@@ -448,6 +448,12 @@ class _Controls extends ConsumerWidget {
             icon: const Icon(Icons.link_off),
             label: const Text('Stop'),
           ),
+        if (state is AcquisitionStreaming)
+          FilledButton.tonalIcon(
+            onPressed: () => session.splitRecording(),
+            icon: const Icon(Icons.call_split),
+            label: const Text('Split'),
+          ),
       ],
     );
   }

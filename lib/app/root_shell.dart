@@ -25,6 +25,10 @@ class _RootShellState extends ConsumerState<RootShell> {
     // Ensure the disconnect-alert coordinator is alive for the app lifetime.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(backgroundDisconnectAlertProvider);
+      if (Platform.isMacOS) {
+        MacosMenuBarController.instance
+            .attachSession(ref.read(acquisitionSessionProvider));
+      }
     });
   }
 

@@ -143,4 +143,38 @@ void main() {
     );
     expect(cqLines[1], startsWith('5000,1000,255,82,74,4,4,2,1,'));
   });
+
+  test('CsvSink start/stop/start rotates into a second session folder', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('csv_split_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+
+    final hub = SampleHub(onHealth: (_) {});
+    final csv = CsvSink(hub: hub);
+    final identity = DeviceIdentityResolver().resolveBleIdentity(
+      deviceName: 'EPOCX (E50202E9)',
+      dis0x2A25Bytes: CryptoCodec.hexToBytes('e50202e92b'),
+      firmwareVersion: 0x0752,
+      keyMode: 1,
+    );
+
+    final first = await csv.startSession(
+      saveDirectory: tmpDir.path,
+      identity: identity,
+    );
+    await csv.stop();
+    final second = await csv.startSession(
+      saveDirectory: tmpDir.path,
+      identity: identity,
+    );
+    await csv.stop();
+    await hub.dispose();
+
+    expect(first.sessionPath, isNot(second.sessionPath));
+    expect(Directory(first.sessionPath).existsSync(), isTrue);
+    expect(Directory(second.sessionPath).existsSync(), isTrue);
+    final firstMeta = jsonDecode(
+      await File('${first.sessionPath}/session.json').readAsString(),
+    ) as Map<String, dynamic>;
+    expect(firstMeta['recordingStatus'], 'complete');
+  });
 }

@@ -1,12 +1,12 @@
 ---
 name: Split recording button
-overview: Add a Split control next to Stop that finalizes the current session’s CSV files and recording.xdf, then immediately opens a new timestamped session while the headset, LSL, and network streams keep running.
+overview: Add a Split control next to Stop on all platforms (iOS, Android, macOS, Windows) that finalizes the current session’s CSV files and recording.xdf, then immediately opens a new timestamped session while the headset, LSL, and network streams keep running.
 todos:
   - id: split-api
     content: Add AcquisitionSession.splitRecording that closes CSV/XDF and opens a new session without disconnecting
     status: pending
   - id: split-button
-    content: Add Split next to Stop on the home controls, enabled only while streaming
+    content: Add Split next to Stop on the shared Flutter home controls (all platforms), enabled only while streaming
     status: pending
   - id: split-test
     content: Test that a split yields two finalized-then-new session folders with CSV and XDF
@@ -20,7 +20,7 @@ Match the other loggers ([`logger_app.py`](PhoLogToLabStreamingLayer/src/phologt
 
 ## Behavior
 
-- Show **Split** beside **Stop** in [`lib/app/home_page.dart`](lib/app/home_page.dart) only while `AcquisitionStreaming` (files are open). Stop stays as it is and still disconnects.
+- Show **Split** beside **Stop** in the shared Flutter UI [`lib/app/home_page.dart`](lib/app/home_page.dart) only while `AcquisitionStreaming` (files are open). This is the same control on iOS, Android, macOS, and Windows — not a macOS menu-bar-only action. Stop stays as it is and still disconnects. Session folders continue to use the existing per-platform save-directory policy (`CsvSink.startSession`).
 - `AcquisitionSession.splitRecording()` in [`lib/acquisition/acquisition_session.dart`](lib/acquisition/acquisition_session.dart):
   - No-op unless streaming; ignore a second tap until the first split finishes.
   - Leave BLE, decode, `_acceptPackets`, LSL, and the network sink running. Do not set `_userStopRequested` or call `_orderedTeardown`.
