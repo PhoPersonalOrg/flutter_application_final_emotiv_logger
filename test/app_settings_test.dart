@@ -113,6 +113,8 @@ void main() {
     final meta = jsonDecode(
       await File('${start.sessionPath}/session.json').readAsString(),
     ) as Map<String, dynamic>;
+    expect(meta['recordingStatus'], 'complete');
+    expect(meta['endedAt'], isNotNull);
     expect(meta['btKeyHex'], 'E50202E9');
     expect(meta['disSerialHex'], 'E50202E92B');
     expect(meta['serialSource'], 'ble_hex');
