@@ -10,7 +10,7 @@ todos:
     status: completed
   - id: rebuild-verify
     content: Kill old process, rebuild, confirm menu-bar icon + popover + Dock toggle
-    status: in_progress
+    status: completed
 isProject: false
 ---
 

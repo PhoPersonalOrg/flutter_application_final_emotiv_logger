@@ -62,10 +62,8 @@ class AppDelegate: FlutterAppDelegate {
   private func setupStatusItem(reason: String) {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     // Set autosaveName before isVisible so Control Center restores the right slot.
-    // Fresh autosave identity — macOS 26 Control Center can permanently block a
-    // prior name after LSUIElement/activation-policy conflicts during development.
     if #available(macOS 10.12, *) {
-      item.autosaveName = "EmotivEEGStatusZ9"
+      item.autosaveName = "EmotivAcquisition"
     }
 
     guard let button = item.button else {
