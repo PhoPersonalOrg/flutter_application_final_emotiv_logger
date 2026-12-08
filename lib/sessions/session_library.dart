@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../app/save_directory_access.dart';
 import '../app/save_directory_policy.dart';
 
 /// One on-disk CSV recording session (`session_*` folder).
@@ -111,7 +112,10 @@ class SessionLibrary {
     if (baseDirectoryOverride != null && baseDirectoryOverride.isNotEmpty) {
       return Directory(baseDirectoryOverride);
     }
-    final preferred = effectiveSaveDirectory(saveDirectory);
+    var preferred = effectiveSaveDirectory(saveDirectory);
+    if (preferred != null) {
+      preferred = await SaveDirectoryAccess.ensureAccess(preferred);
+    }
     if (preferred != null) {
       final dir = Directory(preferred);
       if (await dir.exists()) return dir;

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../decode/crypto_codec.dart';
+import 'save_directory_access.dart';
 import 'save_directory_policy.dart';
 
 enum NetworkProtocol { udp, tcp }
@@ -63,7 +64,17 @@ class AppSettings {
   /// Folder under the Dropbox App Folder (e.g. `EmotivSessions`).
   final String dropboxRemoteRoot;
 
+  /// Mobile default kept for const [AppSettings] / tests.
   static const String defaultHostname = 'iPhone';
+
+  /// Platform-aware LSL hostname used when prefs have no stored value.
+  static String get platformDefaultHostname {
+    if (Platform.isMacOS) return 'Mac';
+    if (Platform.isWindows) return 'Windows';
+    if (Platform.isLinux) return 'Linux';
+    return defaultHostname;
+  }
+
   static const String defaultHost = 'apogee.tailc8d2c6.ts.net';
   static const int defaultPort = 9878;
   static const String defaultDropboxRemoteRoot = 'EmotivSessions';
@@ -144,13 +155,17 @@ class AppSettingsRepository {
       await prefs.remove(_saveDirectoryKey);
       saveDirectory = null;
     }
+    saveDirectory = effectiveSaveDirectory(saveDirectory);
+    if (Platform.isMacOS && saveDirectory != null) {
+      saveDirectory = await SaveDirectoryAccess.ensureAccess(saveDirectory);
+    }
     final hostnameRaw = prefs.getString(_hostnameKey)?.trim();
     return AppSettings(
-      saveDirectory: effectiveSaveDirectory(saveDirectory),
+      saveDirectory: saveDirectory,
       lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
       xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
       hostname: (hostnameRaw == null || hostnameRaw.isEmpty)
-          ? AppSettings.defaultHostname
+          ? AppSettings.platformDefaultHostname
           : hostnameRaw,
       headbandPosition: HeadbandPositionX.fromStorage(
         prefs.getString(_headbandPositionKey),
@@ -176,13 +191,16 @@ class AppSettingsRepository {
       await prefs.setString(_saveDirectoryKey, saveDirectory);
     } else {
       await prefs.remove(_saveDirectoryKey);
+      if (Platform.isMacOS) {
+        await SaveDirectoryAccess.clearBookmark();
+      }
     }
     await prefs.setBool(_lslEnabledKey, settings.lslEnabled);
     await prefs.setBool(_xdfEnabledKey, settings.xdfEnabled);
     await prefs.setString(
       _hostnameKey,
       settings.hostname.trim().isEmpty
-          ? AppSettings.defaultHostname
+          ? AppSettings.platformDefaultHostname
           : settings.hostname.trim(),
     );
     await prefs.setString(

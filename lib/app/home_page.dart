@@ -47,15 +47,18 @@ class _HomePageState extends ConsumerState<HomePage>
   }
 
   Future<void> _ensurePermissions() async {
-    final permissions = <Permission>[
-      Permission.bluetooth,
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.locationWhenInUse,
-      // Background disconnect alert (iOS + Android 13+).
-      Permission.notification,
-    ];
-    await permissions.request();
+    // permission_handler has no macOS plugin; BT/location use Info.plist prompts.
+    if (!Platform.isMacOS) {
+      final permissions = <Permission>[
+        Permission.bluetooth,
+        Permission.bluetoothScan,
+        Permission.bluetoothConnect,
+        Permission.locationWhenInUse,
+        // Background disconnect alert (iOS + Android 13+).
+        Permission.notification,
+      ];
+      await permissions.request();
+    }
     await BackgroundDisconnectNotifications.instance.requestPermissions();
   }
 
