@@ -97,81 +97,179 @@ final acquisitionStateProvider = StreamProvider<AcquisitionState>((ref) {
   });
 });
 
-/// Drains `SampleHub.takeUiEeg` into a preallocated [LiveEegRingBuffer] and
-/// emits downsampled [LiveEegPlotSnapshot] frames coalesced to <=20 Hz.
-final liveEegPlotSnapshotProvider =
-    StreamProvider<LiveEegPlotSnapshot>((ref) {
-  final session = ref.watch(acquisitionSessionProvider);
-  const frameInterval = Duration(milliseconds: 50); // 20 Hz max
+/// Live EEG/CQ plot controller: drains SampleHub into a history ring, emits
+/// coalesced (<=20 Hz) viewport snapshots, and owns follow-live / scrub state.
+final liveEegPlotProvider =
+    NotifierProvider<LiveEegPlotNotifier, LiveEegPlotUiState>(
+  LiveEegPlotNotifier.new,
+);
 
-  return Stream<LiveEegPlotSnapshot>.multi((controller) {
-    final ring = LiveEegRingBuffer();
-    Timer? flushTimer;
-    var dirty = false;
+/// Latest painted plot snapshot (always available; starts empty).
+final liveEegPlotSnapshotProvider = Provider<LiveEegPlotSnapshot>((ref) {
+  return ref.watch(liveEegPlotProvider).snapshot;
+});
 
-    void emitSnapshot() {
-      if (controller.isClosed) return;
-      dirty = false;
-      controller.add(ring.snapshot());
-    }
+class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
+  static const _frameInterval = Duration(milliseconds: 50); // 20 Hz max
 
-    void scheduleFlush() {
-      dirty = true;
-      if (flushTimer != null && flushTimer!.isActive) return;
-      flushTimer = Timer(frameInterval, () {
-        flushTimer = null;
-        if (dirty) {
-          emitSnapshot();
-        }
-      });
-    }
+  late final LiveEegRingBuffer _ring;
+  Timer? _flushTimer;
+  StreamSubscription<void>? _uiSub;
+  StreamSubscription<AcquisitionState>? _stateSub;
+  bool _dirty = false;
+  bool _followingLive = true;
+
+  /// Absolute exclusive end index of the visible window when not following.
+  int _frozenViewEndAbsolute = 0;
+
+  @override
+  LiveEegPlotUiState build() {
+    // Cancel prior listeners if Riverpod rebuilds this notifier.
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    final priorUi = _uiSub;
+    final priorState = _stateSub;
+    _uiSub = null;
+    _stateSub = null;
+    if (priorUi != null) unawaited(priorUi.cancel());
+    if (priorState != null) unawaited(priorState.cancel());
+
+    _ring = LiveEegRingBuffer();
+    _followingLive = true;
+    _frozenViewEndAbsolute = 0;
+    _dirty = false;
+
+    final session = ref.watch(acquisitionSessionProvider);
 
     void drainAvailable() {
       while (true) {
         final batch = session.hub.takeUiEeg(max: 64);
         if (batch.isEmpty) break;
-        ring.pushAll(batch);
-        scheduleFlush();
+        _ring.pushAll(batch);
+        _scheduleFlush();
       }
     }
 
-    // Seed initial snapshot so consumers render immediately without spinner flicker.
     drainAvailable();
-    controller.add(ring.snapshot());
 
-    final uiSub = session.hub.uiAvailable.listen(
-      (_) => drainAvailable(),
-      onError: controller.addError,
-      onDone: controller.close,
-    );
-
-    final stateSub = session.stateStream.listen((state) {
-      if (state is AcquisitionIdle ||
-          state is AcquisitionScanning ||
-          state is AcquisitionConnecting) {
-        if (ring.length > 0 || ring.cqHistoryLength > 0) {
-          ring.clear();
-          flushTimer?.cancel();
-          flushTimer = null;
-          emitSnapshot();
+    _uiSub = session.hub.uiAvailable.listen((_) => drainAvailable());
+    _stateSub = session.stateStream.listen((acqState) {
+      if (acqState is AcquisitionIdle ||
+          acqState is AcquisitionScanning ||
+          acqState is AcquisitionConnecting) {
+        if (_ring.length > 0 || _ring.cqHistoryLength > 0) {
+          _ring.clear();
+          _followingLive = true;
+          _frozenViewEndAbsolute = 0;
+          _flushTimer?.cancel();
+          _flushTimer = null;
+          _dirty = false;
+          state = _buildUiState();
         }
       }
     });
 
-    controller.onCancel = () async {
-      flushTimer?.cancel();
-      flushTimer = null;
-      await uiSub.cancel();
-      await stateSub.cancel();
-    };
-  });
-});
+    ref.onDispose(() {
+      _flushTimer?.cancel();
+      _flushTimer = null;
+      unawaited(_uiSub?.cancel() ?? Future<void>.value());
+      unawaited(_stateSub?.cancel() ?? Future<void>.value());
+      _uiSub = null;
+      _stateSub = null;
+    });
+
+    return _buildUiState();
+  }
+
+  int get _currentLagSamples {
+    if (_followingLive) return 0;
+    final lag = _ring.totalPushed - _frozenViewEndAbsolute;
+    return _ring.clampLagSamples(lag);
+  }
+
+  LiveEegPlotUiState _buildUiState() {
+    final lag = _currentLagSamples;
+    if (!_followingLive) {
+      // Keep frozen end clamped as the ring overwrites oldest samples.
+      final clampedLag = lag;
+      _frozenViewEndAbsolute = _ring.totalPushed - clampedLag;
+      if (clampedLag == 0) {
+        _followingLive = true;
+      }
+    }
+    final snap = _ring.snapshot(lagSamples: _followingLive ? 0 : lag);
+    return LiveEegPlotUiState(
+      snapshot: snap,
+      followingLive: _followingLive,
+      lagSamples: snap.lagSamples,
+      historyLength: snap.historyLength,
+      viewWindowSamples: snap.viewWindowSamples,
+      maxLagSamples: _ring.maxLagSamples,
+    );
+  }
+
+  void _emitNow() {
+    _dirty = false;
+    state = _buildUiState();
+  }
+
+  void _scheduleFlush() {
+    _dirty = true;
+    if (_flushTimer != null && _flushTimer!.isActive) return;
+    _flushTimer = Timer(_frameInterval, () {
+      _flushTimer = null;
+      if (_dirty) {
+        _emitNow();
+      }
+    });
+  }
+
+  /// Horizontal drag: positive [dx] (finger right) reveals older samples.
+  void panByPixels({required double dx, required double plotWidth}) {
+    if (plotWidth <= 0 || _ring.length <= 1) return;
+    final viewWin = _ring.viewWindowSamples < _ring.length
+        ? _ring.viewWindowSamples
+        : _ring.length;
+    final deltaSamples = (-dx / plotWidth * viewWin).round();
+    if (deltaSamples == 0) return;
+    panBySamples(deltaSamples);
+  }
+
+  /// Move the view-end by [deltaSamples] (negative = older / scrub back).
+  void panBySamples(int deltaSamples) {
+    if (deltaSamples == 0 || _ring.length == 0) return;
+
+    final currentEnd = _followingLive
+        ? _ring.totalPushed
+        : _frozenViewEndAbsolute;
+    final viewWin = _ring.viewWindowSamples < _ring.length
+        ? _ring.viewWindowSamples
+        : _ring.length;
+    final minEnd = _ring.oldestAbsoluteIndex + viewWin;
+    final maxEnd = _ring.totalPushed;
+    var nextEnd = (currentEnd + deltaSamples).clamp(minEnd, maxEnd);
+
+    if (nextEnd >= maxEnd) {
+      syncToLive();
+      return;
+    }
+
+    _followingLive = false;
+    _frozenViewEndAbsolute = nextEnd;
+    _emitNow();
+  }
+
+  /// Re-sync the viewport to the newest samples and resume live follow.
+  void syncToLive() {
+    _followingLive = true;
+    _frozenViewEndAbsolute = _ring.totalPushed;
+    _emitNow();
+  }
+}
 
 /// Emits the latest sample wallClock when fresh EEG data reaches the UI plot path.
-final uiEegActivityProvider = Provider<AsyncValue<DateTime?>>((ref) {
-  return ref
-      .watch(liveEegPlotSnapshotProvider)
-      .whenData((snap) => snap.lastWallClock);
+final uiEegActivityProvider = Provider<DateTime?>((ref) {
+  return ref.watch(liveEegPlotSnapshotProvider).lastWallClock;
 });
 
 final bookmarkRepositoryProvider = Provider<BookmarkStore>((ref) {
@@ -223,13 +321,17 @@ class SessionListNotifier extends AsyncNotifier<List<SessionRecord>> {
   @override
   Future<List<SessionRecord>> build() async {
     final settings = ref.watch(settingsProvider);
-    // Rebuild when acquisition state changes so the active session flag updates.
-    ref.watch(acquisitionStateProvider);
-    final session = ref.read(acquisitionSessionProvider);
+    // Only rebuild when the active CSV path changes (start/stop), not on every
+    // streaming health tick (~128 Hz packet counters).
+    final activePath = ref.watch(
+      acquisitionStateProvider.select(
+        (async) => async.value?.activeCsvSessionPath,
+      ),
+    );
     return SessionLibrary.listSessions(
       saveDirectory: settings.saveDirectory,
       // Only mark active while CSV is open / flushing — not after Idle Stop.
-      activeSessionPath: session.state.activeCsvSessionPath,
+      activeSessionPath: activePath,
     );
   }
 

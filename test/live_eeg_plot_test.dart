@@ -49,7 +49,10 @@ void main() {
       final ring = LiveEegRingBuffer(
         channelCount: 2,
         windowSamples: 4,
+        viewWindowSamples: 4,
         targetDrawPoints: 4,
+        cqHistoryBins: 8,
+        cqViewBins: 8,
       );
 
       for (var i = 1; i <= 6; i++) {
@@ -74,6 +77,8 @@ void main() {
       expect(snap.downsampledChannels.length, 2);
       expect(snap.downsampledChannels[0], [3.0, 4.0, 5.0, 6.0]);
       expect(snap.latestTier, ContactQualityTier.excellent);
+      expect(snap.lagSamples, 0);
+      expect(snap.historyLength, 4);
     });
 
     test('LTTB downsampler preserves endpoints and spike extrema', () {
@@ -96,9 +101,11 @@ void main() {
       final ring = LiveEegRingBuffer(
         channelCount: 2,
         windowSamples: 16,
+        viewWindowSamples: 8,
         targetDrawPoints: 8,
         cqBinDurationUs: 100000,
         cqHistoryBins: 8,
+        cqViewBins: 8,
       );
 
       void pushAt(int monoUs, List<int> grades) {
@@ -132,7 +139,10 @@ void main() {
       final ring = LiveEegRingBuffer(
         channelCount: 2,
         windowSamples: 8,
+        viewWindowSamples: 4,
         targetDrawPoints: 4,
+        cqHistoryBins: 8,
+        cqViewBins: 4,
       );
       ring.push(
         EegSample(
@@ -150,6 +160,107 @@ void main() {
       expect(ring.latestChannelGrades, [0, 0]);
       expect(ring.snapshot().cqHistoryTiers, isEmpty);
       expect(ring.snapshot().cqHistoryChannelTiers, isEmpty);
+    });
+
+    test('snapshot lagSamples returns an earlier view window slice', () {
+      final ring = LiveEegRingBuffer(
+        channelCount: 1,
+        windowSamples: 10,
+        viewWindowSamples: 4,
+        targetDrawPoints: 4,
+        cqHistoryBins: 8,
+        cqViewBins: 4,
+      );
+
+      for (var i = 1; i <= 10; i++) {
+        ring.push(
+          EegSample(
+            values: [i.toDouble()],
+            receiveMonoUs: i * 1000,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(i),
+            contactQualityGrades: const [4],
+          ),
+        );
+      }
+
+      expect(ring.maxLagSamples, 6);
+
+      final live = ring.snapshot(lagSamples: 0);
+      expect(live.downsampledChannels[0], [7.0, 8.0, 9.0, 10.0]);
+      expect(live.lagSamples, 0);
+      expect(live.isScrubbing, isFalse);
+
+      final scrubbed = ring.snapshot(lagSamples: 4);
+      expect(scrubbed.downsampledChannels[0], [3.0, 4.0, 5.0, 6.0]);
+      expect(scrubbed.lagSamples, 4);
+      expect(scrubbed.isScrubbing, isTrue);
+      expect(scrubbed.historyLength, 10);
+
+      final clamped = ring.snapshot(lagSamples: 100);
+      expect(clamped.lagSamples, 6);
+      expect(clamped.downsampledChannels[0], [1.0, 2.0, 3.0, 4.0]);
+    });
+
+    test('CQ history view is sliced by lag aligned to EEG lag', () {
+      final ring = LiveEegRingBuffer(
+        channelCount: 1,
+        windowSamples: 64,
+        viewWindowSamples: 16,
+        targetDrawPoints: 8,
+        cqBinDurationUs: 100000, // 100 ms bins
+        cqHistoryBins: 20,
+        cqViewBins: 4,
+      );
+
+      // Push one sample per CQ bin for 12 bins.
+      for (var i = 0; i < 12; i++) {
+        ring.push(
+          EegSample(
+            values: [i.toDouble()],
+            receiveMonoUs: i * 100000 + 1000,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(i * 100),
+            contactQualityGrades: [i.isEven ? 1 : 4],
+          ),
+        );
+      }
+
+      final live = ring.snapshot(lagSamples: 0);
+      expect(live.cqHistoryTiers.length, 4);
+
+      // ~4 samples behind ≈ 4/128 s ≈ 0 bins at 100 ms — use larger lag.
+      // 40 samples @ 128 Hz ≈ 0.3125 s ≈ 3 bins of 100 ms.
+      for (var i = 12; i < 64; i++) {
+        ring.push(
+          EegSample(
+            values: [i.toDouble()],
+            receiveMonoUs: i * 100000 + 1000,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(i * 100),
+            contactQualityGrades: const [2],
+          ),
+        );
+      }
+
+      final lagged = ring.snapshot(lagSamples: 40);
+      expect(lagged.lagSamples, 40);
+      expect(lagged.cqHistoryTiers.length, lessThanOrEqualTo(4));
+      expect(lagged.cqHistoryTiers, isNotEmpty);
+    });
+  });
+
+  group('LiveEegPlotUiState', () {
+    test('showLiveButton is true only while scrubbing / not following', () {
+      expect(LiveEegPlotUiState.empty.showLiveButton, isFalse);
+
+      final paused = LiveEegPlotUiState(
+        snapshot: LiveEegPlotSnapshot.empty,
+        followingLive: false,
+        lagSamples: 12,
+        historyLength: 400,
+        viewWindowSamples: 384,
+        maxLagSamples: 100,
+      );
+      expect(paused.showLiveButton, isTrue);
+      expect(paused.canScrub, isTrue);
     });
   });
 

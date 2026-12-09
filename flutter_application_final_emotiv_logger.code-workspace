@@ -46,7 +46,7 @@
         {
           "name": "$(tools) Build",
           "color": "#ed9600",
-          "tooltip": "Release build+run on the device selected in the Flutter status bar (.env defines)",
+          "tooltip": "Release build+run on the Flutter-selected device (--dart-define-from-file=.env)",
           "useVsCodeApi": true,
           "command": "debug.startFromConfig",
           "args": [
@@ -64,16 +64,37 @@
         {
           "name": "$(play) Run",
           "color": "#4ec9b0",
-          "tooltip": "Start Without Debugging on the device selected in the Flutter status bar",
+          "tooltip": "Start Without Debugging on the Flutter-selected device (--dart-define-from-file=.env)",
           "useVsCodeApi": true,
-          "command": "workbench.action.debug.run"
+          "command": "debug.startFromConfig",
+          "args": [
+            {
+              "name": "flutter_application_final_emotiv_logger",
+              "request": "launch",
+              "type": "dart",
+              "noDebug": true,
+              "toolArgs": [
+                "--dart-define-from-file=.env"
+              ]
+            }
+          ]
         },
         {
           "name": "$(debug-alt) Debug",
           "color": "#569cd6",
-          "tooltip": "Start Debugging on the device selected in the Flutter status bar",
+          "tooltip": "Start Debugging on the Flutter-selected device (--dart-define-from-file=.env)",
           "useVsCodeApi": true,
-          "command": "workbench.action.debug.start"
+          "command": "debug.startFromConfig",
+          "args": [
+            {
+              "name": "flutter_application_final_emotiv_logger",
+              "request": "launch",
+              "type": "dart",
+              "toolArgs": [
+                "--dart-define-from-file=.env"
+              ]
+            }
+          ]
         }
       ]
     }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
 import 'desktop_tray.dart';
 import 'home_page.dart';
 import 'providers.dart';
@@ -20,9 +21,10 @@ class _RootShellState extends ConsumerState<RootShell> {
   @override
   void initState() {
     super.initState();
-    // Ensure the disconnect-alert coordinator is alive for the app lifetime.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(backgroundDisconnectAlertProvider);
+      if (AcquisitionFeatureFlags.backgroundDisconnectAlert) {
+        ref.read(backgroundDisconnectAlertProvider);
+      }
       if (isDesktopTrayPlatform) {
         DesktopTrayController.instance
             .attachSession(ref.read(acquisitionSessionProvider));
@@ -39,8 +41,9 @@ class _RootShellState extends ConsumerState<RootShell> {
 
   @override
   Widget build(BuildContext context) {
-    // Keep the provider watched so it is not disposed while the shell lives.
-    ref.watch(backgroundDisconnectAlertProvider);
+    if (AcquisitionFeatureFlags.backgroundDisconnectAlert) {
+      ref.watch(backgroundDisconnectAlertProvider);
+    }
     if (isDesktopTrayPlatform) {
       ref.listen(acquisitionStateProvider, (prev, next) {
         next.whenData(

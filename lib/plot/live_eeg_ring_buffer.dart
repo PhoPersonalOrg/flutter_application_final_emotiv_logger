@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../domain/samples.dart';
@@ -14,6 +15,9 @@ class LiveEegPlotSnapshot {
     required this.latestChannelGrades,
     required this.cqHistoryTiers,
     required this.cqHistoryChannelTiers,
+    this.lagSamples = 0,
+    this.historyLength = 0,
+    this.viewWindowSamples = 0,
     this.lastWallClock,
   });
 
@@ -26,14 +30,17 @@ class LiveEegPlotSnapshot {
     latestChannelGrades: Uint8List(EegSample.channelCount),
     cqHistoryTiers: Uint8List(0),
     cqHistoryChannelTiers: Uint8List(0),
+    lagSamples: 0,
+    historyLength: 0,
+    viewWindowSamples: LiveEegRingBuffer.defaultViewWindowSamples,
     lastWallClock: null,
   );
 
-  /// Monotonically increasing revision so `shouldRepaint` is O(1).
+  /// Monotonically increasing revision so `shouldRepaint` is O(1) for data.
   final int revision;
   final int channelCount;
 
-  /// Total valid EEG samples currently in the ring window (`0..windowSamples`).
+  /// Samples in the visible EEG window before LTTB (`0..viewWindowSamples`).
   final int sampleCount;
 
   /// Per-channel downsampled microvolt series (chronological, oldest -> newest),
@@ -46,12 +53,22 @@ class LiveEegPlotSnapshot {
   /// Latest per-channel discrete Cortex CQ grades (`0, 1, 2, 4`) in `AF3..AF4` order.
   final Uint8List latestChannelGrades;
 
-  /// Immutable committed summary CQ tier indices (`0..4`), oldest -> newest.
+  /// Immutable committed summary CQ tier indices (`0..4`) for the visible CQ
+  /// window, oldest -> newest.
   final Uint8List cqHistoryTiers;
 
-  /// Immutable committed per-electrode CQ tier indices (`0..4`), oldest -> newest,
-  /// stored as `bin * channelCount + ch` (`bins == cqHistoryTiers.length`).
+  /// Immutable committed per-electrode CQ tier indices (`0..4`) for the visible
+  /// CQ window, oldest -> newest, stored as `bin * channelCount + ch`.
   final Uint8List cqHistoryChannelTiers;
+
+  /// How many samples behind the newest buffered sample the view end sits.
+  final int lagSamples;
+
+  /// Total EEG samples currently retained in the history ring.
+  final int historyLength;
+
+  /// Configured visible EEG window length in samples.
+  final int viewWindowSamples;
 
   final DateTime? lastWallClock;
 
@@ -59,30 +76,79 @@ class LiveEegPlotSnapshot {
       ContactQualityTier.fromOverallPercent(latestOverallCq);
 
   bool get hasSamples => sampleCount > 0 && downsampledChannels.isNotEmpty;
+
+  bool get isScrubbing => lagSamples > 0;
 }
 
-/// Preallocated circular EEG buffer + fixed-cadence immutable per-electrode CQ history.
+/// UI state for the live Signal preview: painted snapshot + follow/scrub flags.
+class LiveEegPlotUiState {
+  const LiveEegPlotUiState({
+    required this.snapshot,
+    required this.followingLive,
+    required this.lagSamples,
+    required this.historyLength,
+    required this.viewWindowSamples,
+    required this.maxLagSamples,
+  });
+
+  static final LiveEegPlotUiState empty = LiveEegPlotUiState(
+    snapshot: LiveEegPlotSnapshot.empty,
+    followingLive: true,
+    lagSamples: 0,
+    historyLength: 0,
+    viewWindowSamples: LiveEegRingBuffer.defaultViewWindowSamples,
+    maxLagSamples: 0,
+  );
+
+  final LiveEegPlotSnapshot snapshot;
+  final bool followingLive;
+  final int lagSamples;
+  final int historyLength;
+  final int viewWindowSamples;
+  final int maxLagSamples;
+
+  bool get canScrub => historyLength > viewWindowSamples || lagSamples > 0;
+  bool get showLiveButton => !followingLive || lagSamples > 0;
+}
+
+/// Preallocated circular EEG history buffer + fixed-cadence CQ history.
+///
+/// Stores up to [windowSamples] (~60 s) of EEG and emits a shorter visible
+/// viewport ([viewWindowSamples], ~3 s) via [snapshot], optionally lagged
+/// behind live for scrubbing.
 class LiveEegRingBuffer {
   LiveEegRingBuffer({
     this.channelCount = EegSample.channelCount,
-    this.windowSamples = defaultWindowSamples,
+    this.windowSamples = defaultHistorySamples,
+    this.viewWindowSamples = defaultViewWindowSamples,
     this.targetDrawPoints = defaultTargetDrawPoints,
     this.cqBinDurationUs = defaultCqBinDurationUs,
     this.cqHistoryBins = defaultCqHistoryBins,
+    this.cqViewBins = defaultCqViewBins,
   })  : assert(channelCount > 0),
         assert(windowSamples >= 4),
+        assert(viewWindowSamples >= 4),
+        assert(viewWindowSamples <= windowSamples),
         assert(targetDrawPoints >= 3),
         assert(cqBinDurationUs > 0),
         assert(cqHistoryBins > 0),
+        assert(cqViewBins > 0),
+        assert(cqViewBins <= cqHistoryBins),
         _data = Float64List(channelCount * windowSamples),
         _latestChannelGrades = Uint8List(channelCount),
         _cqRing = Uint8List(cqHistoryBins),
         _cqChannelRing = Uint8List(cqHistoryBins * channelCount),
         _pendingChannelTiers = Uint8List(channelCount),
-        _scratch = Float64List(windowSamples);
+        _scratch = Float64List(viewWindowSamples);
 
-  /// ~3 s @ 128 Hz.
-  static const int defaultWindowSamples = 384;
+  /// ~60 s @ 128 Hz of scrubbable EEG history.
+  static const int defaultHistorySamples = 7680;
+
+  /// ~3 s @ 128 Hz visible rolling window.
+  static const int defaultViewWindowSamples = 384;
+
+  /// Backward-compatible alias for [defaultHistorySamples].
+  static const int defaultWindowSamples = defaultHistorySamples;
 
   /// ~10 pts/s over a 3 s window, matching pyPhoTimeline live EEG cap.
   static const int defaultTargetDrawPoints = 48;
@@ -90,14 +156,28 @@ class LiveEegRingBuffer {
   /// 250 ms per committed CQ cell (~4 cells/s).
   static const int defaultCqBinDurationUs = 250000;
 
-  /// 60 bins * 250 ms = 15 s of scrolling CQ history.
-  static const int defaultCqHistoryBins = 60;
+  /// 240 bins * 250 ms = 60 s of CQ history (matches EEG history depth).
+  static const int defaultCqHistoryBins = 240;
+
+  /// 60 bins * 250 ms = 15 s visible CQ strip.
+  static const int defaultCqViewBins = 60;
 
   final int channelCount;
+
+  /// History ring capacity in samples (oldest overwritten when full).
   final int windowSamples;
+
+  /// Visible EEG window length in samples.
+  final int viewWindowSamples;
+
   final int targetDrawPoints;
   final int cqBinDurationUs;
+
+  /// CQ history ring capacity in bins.
   final int cqHistoryBins;
+
+  /// Visible CQ strip length in bins.
+  final int cqViewBins;
 
   /// Channel-major storage: channel `c`, slot `s` lives at `c * windowSamples + s`.
   final Float64List _data;
@@ -105,6 +185,7 @@ class LiveEegRingBuffer {
 
   int _writeIndex = 0;
   int _length = 0;
+  int _totalPushed = 0;
   int _latestOverallCq = 0;
   final Uint8List _latestChannelGrades;
   DateTime? _lastWallClock;
@@ -121,10 +202,23 @@ class LiveEegRingBuffer {
 
   int get length => _length;
   int get writeIndex => _writeIndex;
+
+  /// Exclusive absolute sample index of the newest sample + 1.
+  int get totalPushed => _totalPushed;
+
+  /// Absolute index of the oldest retained sample.
+  int get oldestAbsoluteIndex => _totalPushed - _length;
+
   int get latestOverallCq => _latestOverallCq;
   Uint8List get latestChannelGrades => Uint8List.fromList(_latestChannelGrades);
   DateTime? get lastWallClock => _lastWallClock;
   int get cqHistoryLength => _cqLength;
+
+  /// Max lag (samples behind live) that still keeps a full view window in-ring.
+  int get maxLagSamples {
+    if (_length <= viewWindowSamples) return 0;
+    return _length - viewWindowSamples;
+  }
 
   void clear() {
     _data.fillRange(0, _data.length, 0.0);
@@ -134,6 +228,7 @@ class LiveEegRingBuffer {
     _pendingChannelTiers.fillRange(0, _pendingChannelTiers.length, 0);
     _writeIndex = 0;
     _length = 0;
+    _totalPushed = 0;
     _latestOverallCq = 0;
     _lastWallClock = null;
     _cqWrite = 0;
@@ -164,6 +259,7 @@ class LiveEegRingBuffer {
     if (_length < windowSamples) {
       _length++;
     }
+    _totalPushed++;
 
     final grades = sample.contactQualityGrades;
     var gradeSum = 0;
@@ -240,36 +336,64 @@ class LiveEegRingBuffer {
     }
   }
 
+  /// Clamp [lagSamples] so the view window stays within retained history.
+  int clampLagSamples(int lagSamples) {
+    if (lagSamples <= 0 || _length == 0) return 0;
+    return math.min(lagSamples, maxLagSamples);
+  }
+
+  /// Convert an EEG sample lag into CQ bin lag (nominal 128 Hz).
+  int lagSamplesToCqBins(int lagSamples) {
+    if (lagSamples <= 0) return 0;
+    final seconds = lagSamples / EegSample.nominalRateHz;
+    return (seconds * 1e6 / cqBinDurationUs).round().clamp(0, cqHistoryBins);
+  }
+
   /// Copy channel [channel] in chronological order (oldest -> newest).
   Float64List readChannelChronological(int channel) {
-    RangeError.checkValidIndex(channel, List<int>.filled(channelCount, 0));
+    RangeError.checkValidIndex(channel, List.filled(channelCount, 0));
     final out = Float64List(_length);
-    _copyChannelInto(channel, out);
+    _copyChannelSliceInto(channel, out, 0, _length);
     return out;
   }
 
-  void _copyChannelInto(int channel, Float64List dest) {
+  void _copyChannelSliceInto(
+    int channel,
+    Float64List dest,
+    int chronoStart,
+    int count,
+  ) {
     final base = channel * windowSamples;
     if (_length < windowSamples) {
-      for (var i = 0; i < _length; i++) {
-        dest[i] = _data[base + i];
+      for (var i = 0; i < count; i++) {
+        dest[i] = _data[base + chronoStart + i];
       }
       return;
     }
-    final oldest = _writeIndex;
-    final firstPart = windowSamples - oldest;
-    for (var i = 0; i < firstPart; i++) {
-      dest[i] = _data[base + oldest + i];
-    }
-    for (var i = 0; i < oldest; i++) {
-      dest[firstPart + i] = _data[base + i];
+    for (var i = 0; i < count; i++) {
+      final slot = (_writeIndex + chronoStart + i) % windowSamples;
+      dest[i] = _data[base + slot];
     }
   }
 
-  /// Build an immutable snapshot for UI painting, downsampling each channel
-  /// with LTTB to at most [maxPoints] (defaults to [targetDrawPoints]).
-  LiveEegPlotSnapshot snapshot({int? maxPoints}) {
-    final (summaryHist, channelHist) = _buildCqHistorySnapshots();
+  /// Build an immutable snapshot for UI painting.
+  ///
+  /// [lagSamples] shifts the visible window end backward from the newest
+  /// retained sample. EEG and CQ windows stay time-aligned.
+  LiveEegPlotSnapshot snapshot({
+    int? maxPoints,
+    int lagSamples = 0,
+    int? viewWindowSamples,
+    int? cqViewBins,
+  }) {
+    final lag = clampLagSamples(lagSamples);
+    final vw = viewWindowSamples ?? this.viewWindowSamples;
+    final cqVw = cqViewBins ?? this.cqViewBins;
+    final (summaryHist, channelHist) = _buildCqHistorySnapshots(
+      lagBins: lagSamplesToCqBins(lag),
+      viewBins: cqVw,
+    );
+
     if (_length == 0) {
       return LiveEegPlotSnapshot(
         revision: _revision,
@@ -280,30 +404,43 @@ class LiveEegRingBuffer {
         latestChannelGrades: Uint8List.fromList(_latestChannelGrades),
         cqHistoryTiers: summaryHist,
         cqHistoryChannelTiers: channelHist,
+        lagSamples: lag,
+        historyLength: 0,
+        viewWindowSamples: vw,
         lastWallClock: _lastWallClock,
       );
     }
 
+    final end = _length - lag;
+    final count = end < vw ? end : vw;
+    final start = end - count;
+
     final cap = maxPoints ?? targetDrawPoints;
     final channels = List<Float64List>.generate(channelCount, (c) {
-      _copyChannelInto(c, _scratch);
-      return lttbDownsampleUniform(_scratch, _length, cap);
+      _copyChannelSliceInto(c, _scratch, start, count);
+      return lttbDownsampleUniform(_scratch, count, cap);
     }, growable: false);
 
     return LiveEegPlotSnapshot(
       revision: _revision,
       channelCount: channelCount,
-      sampleCount: _length,
+      sampleCount: count,
       downsampledChannels: channels,
       latestOverallCq: _latestOverallCq,
       latestChannelGrades: Uint8List.fromList(_latestChannelGrades),
       cqHistoryTiers: summaryHist,
       cqHistoryChannelTiers: channelHist,
+      lagSamples: lag,
+      historyLength: _length,
+      viewWindowSamples: vw,
       lastWallClock: _lastWallClock,
     );
   }
 
-  (Uint8List, Uint8List) _buildCqHistorySnapshots() {
+  (Uint8List, Uint8List) _buildCqHistorySnapshots({
+    int lagBins = 0,
+    int? viewBins,
+  }) {
     final includePending = _currentBinIndex != null ? 1 : 0;
     final committedCount = _cqLength;
     final total = committedCount + includePending;
@@ -313,27 +450,49 @@ class LiveEegRingBuffer {
         committedCount >= cqHistoryBins && includePending == 1
             ? cqHistoryBins - 1
             : committedCount;
-    final outLen = cappedCommitted + includePending;
-    final outSummary = Uint8List(outLen);
-    final outChannels = Uint8List(outLen * channelCount);
+    final fullLen = cappedCommitted + includePending;
 
+    // Materialize full chronological CQ history (including pending).
+    final fullSummary = Uint8List(fullLen);
+    final fullChannels = Uint8List(fullLen * channelCount);
     final startLogical = committedCount - cappedCommitted;
     final ringOldest = _cqLength < cqHistoryBins ? 0 : _cqWrite;
     for (var i = 0; i < cappedCommitted; i++) {
       final idx = (ringOldest + startLogical + i) % cqHistoryBins;
-      outSummary[i] = _cqRing[idx];
+      fullSummary[i] = _cqRing[idx];
       final srcBase = idx * channelCount;
       final dstBase = i * channelCount;
       for (var c = 0; c < channelCount; c++) {
-        outChannels[dstBase + c] = _cqChannelRing[srcBase + c];
+        fullChannels[dstBase + c] = _cqChannelRing[srcBase + c];
       }
     }
     if (includePending == 1) {
-      final lastIdx = outLen - 1;
-      outSummary[lastIdx] = _pendingBinTier;
+      final lastIdx = fullLen - 1;
+      fullSummary[lastIdx] = _pendingBinTier;
       final dstBase = lastIdx * channelCount;
       for (var c = 0; c < channelCount; c++) {
-        outChannels[dstBase + c] = _pendingChannelTiers[c];
+        fullChannels[dstBase + c] = _pendingChannelTiers[c];
+      }
+    }
+
+    final vw = viewBins ?? cqViewBins;
+    final maxLag = fullLen > vw ? fullLen - vw : 0;
+    final lag = lagBins.clamp(0, maxLag);
+    final end = fullLen - lag;
+    final visible = end < vw ? end : vw;
+    final start = end - visible;
+    if (visible == fullLen && start == 0) {
+      return (fullSummary, fullChannels);
+    }
+
+    final outSummary = Uint8List(visible);
+    final outChannels = Uint8List(visible * channelCount);
+    for (var i = 0; i < visible; i++) {
+      outSummary[i] = fullSummary[start + i];
+      final srcBase = (start + i) * channelCount;
+      final dstBase = i * channelCount;
+      for (var c = 0; c < channelCount; c++) {
+        outChannels[dstBase + c] = fullChannels[srcBase + c];
       }
     }
     return (outSummary, outChannels);

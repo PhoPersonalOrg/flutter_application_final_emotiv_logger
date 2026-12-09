@@ -42,6 +42,9 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>
+		<!-- Required by vendored liblsl for outlet advertisement (see packages/liblsl/README.md). -->
+		<string>liblsl._tcp</string>
+		<string>liblsl._udp</string>
 	</array>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
