@@ -24,48 +24,69 @@ class RecorderIdentity {
   /// One-shot GPS fix at session start, when available.
   final Map<String, Object?>? gps;
 
-  /// Why [gps] is null: `ok`, `denied`, `disabled`, `timeout`, `unavailable`.
+  /// Why [gps] is null: `ok`, `denied`, `disabled`, `timeout`, `unavailable`,
+  /// or `pending` while a background fix is still in flight.
   final String? gpsStatus;
 }
 
-/// Resolves recorder `device_id`, app version, and optional GPS for session meta.
-Future<RecorderIdentity> resolveRecorderIdentity({
-  Duration gpsTimeout = const Duration(seconds: 4),
-}) async {
+/// Fast host/version lookup for session open — never touches location APIs.
+Future<RecorderIdentity> resolveRecorderHostIdentity() async {
   final versionName = await _appVersionName();
   final deviceId = await _recorderDeviceId();
-  final gpsResult = await _tryCaptureGps(timeout: gpsTimeout);
   return RecorderIdentity(
     deviceId: deviceId,
     appVersionName: versionName,
+    gpsStatus: 'pending',
+  );
+}
+
+/// Resolves recorder `device_id`, app version, and optional GPS for session meta.
+///
+/// Prefer [resolveRecorderHostIdentity] on the acquisition prepare path, then
+/// [tryCaptureGps] in the background — GPS must not gate Streaming.
+Future<RecorderIdentity> resolveRecorderIdentity({
+  Duration gpsTimeout = const Duration(seconds: 4),
+  bool includeGps = true,
+}) async {
+  final host = await resolveRecorderHostIdentity();
+  if (!includeGps) return host;
+  final gpsResult = await tryCaptureGps(timeout: gpsTimeout);
+  return RecorderIdentity(
+    deviceId: host.deviceId,
+    appVersionName: host.appVersionName,
     gps: gpsResult.gps,
     gpsStatus: gpsResult.status,
   );
 }
 
-class _GpsCapture {
-  const _GpsCapture({this.gps, required this.status});
+/// Result of a best-effort GPS capture for `session.json`.
+class GpsCaptureResult {
+  const GpsCaptureResult({this.gps, required this.status});
   final Map<String, Object?>? gps;
   final String status;
 }
 
-/// Best-effort single GPS fix. Never throws; never blocks longer than [timeout].
-Future<_GpsCapture> _tryCaptureGps({
+/// Best-effort single GPS fix. Never throws.
+///
+/// Does **not** present the system location permission sheet — that dialog
+/// has no timeout and would pin acquisition on "Preparing". Capture only when
+/// already authorized; otherwise report `denied`.
+Future<GpsCaptureResult> tryCaptureGps({
   Duration timeout = const Duration(seconds: 4),
 }) async {
   try {
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled()
+        .timeout(timeout);
     if (!serviceEnabled) {
-      return const _GpsCapture(status: 'disabled');
+      return const GpsCaptureResult(status: 'disabled');
     }
 
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
+    final permission =
+        await Geolocator.checkPermission().timeout(timeout);
     if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      return const _GpsCapture(status: 'denied');
+        permission == LocationPermission.deniedForever ||
+        permission == LocationPermission.unableToDetermine) {
+      return const GpsCaptureResult(status: 'denied');
     }
 
     final position = await Geolocator.getCurrentPosition(
@@ -73,8 +94,8 @@ Future<_GpsCapture> _tryCaptureGps({
         accuracy: LocationAccuracy.medium,
         timeLimit: timeout,
       ),
-    );
-    return _GpsCapture(
+    ).timeout(timeout);
+    return GpsCaptureResult(
       status: 'ok',
       gps: {
         'latitude': position.latitude,
@@ -85,9 +106,9 @@ Future<_GpsCapture> _tryCaptureGps({
       },
     );
   } on TimeoutException {
-    return const _GpsCapture(status: 'timeout');
+    return const GpsCaptureResult(status: 'timeout');
   } catch (_) {
-    return const _GpsCapture(status: 'unavailable');
+    return const GpsCaptureResult(status: 'unavailable');
   }
 }
 

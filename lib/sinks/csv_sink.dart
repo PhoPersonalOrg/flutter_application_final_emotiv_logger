@@ -40,6 +40,9 @@ class CsvSink {
   IOSink? _raw;
   Timer? _flushTimer;
   StreamSubscription? _sub;
+  /// Bumped on each [startSession]/[stop] so a late GPS fill cannot patch an
+  /// old or closed session directory.
+  int _sessionEpoch = 0;
   bool _closed = true;
   /// True while [IOSink.flush] futures are outstanding. Dart forbids
   /// [IOSink.writeln]/[IOSink.add] until those complete.
@@ -140,15 +143,17 @@ class CsvSink {
     final sessionDir = Directory('${base.path}/session_$stamp');
     await sessionDir.create(recursive: true);
 
-    final recorder = await resolveRecorderIdentity();
+    // Host/version only — never await GPS here. Location can present a
+    // permission sheet or hang on a fix and would pin UI on Preparing.
+    final recorder = await resolveRecorderHostIdentity();
     final meta = <String, Object?>{
       'deviceName': identity.deviceName,
       'device_id': recorder.deviceId,
       'app_version_name': recorder.appVersionName,
       'startedAt': startedAt.toIso8601String(),
       'recordingStatus': 'recording',
-      'gps': recorder.gps,
-      'gps_status': recorder.gpsStatus ?? 'unavailable',
+      'gps': null,
+      'gps_status': 'pending',
       'btKeyHex': identity.btKeyHex,
       'disSerialHex': identity.disSerialHex,
       'serialSource': 'ble_hex',
@@ -173,6 +178,8 @@ class CsvSink {
       const JsonEncoder.withIndent('  ').convert(meta),
     );
 
+    _sessionEpoch++;
+    final epoch = _sessionEpoch;
     _sessionDir = sessionDir;
     _eeg = File('${sessionDir.path}/eeg.csv').openWrite();
     _eeg!.writeln(
@@ -196,7 +203,30 @@ class CsvSink {
       if (!_closed) unawaited(flush());
     });
     _sub = hub.csvAvailable.listen((_) => _onCsvAvailable());
+    unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
     return sessionDir.path;
+  }
+
+  /// Patches [session.json] after Streaming is already up.
+  Future<void> _fillGpsInBackground({
+    required int epoch,
+    required Directory sessionDir,
+  }) async {
+    final gps = await tryCaptureGps();
+    if (_closed || epoch != _sessionEpoch) return;
+    final metaFile = File('${sessionDir.path}/session.json');
+    if (!await metaFile.exists()) return;
+    try {
+      final raw = jsonDecode(await metaFile.readAsString());
+      if (raw is! Map) return;
+      if (_closed || epoch != _sessionEpoch) return;
+      final meta = Map<String, dynamic>.from(raw);
+      meta['gps'] = gps.gps;
+      meta['gps_status'] = gps.status;
+      await metaFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(meta),
+      );
+    } catch (_) {}
   }
 
   Future<void> _probeWritable(Directory directory) async {
@@ -275,6 +305,7 @@ class CsvSink {
   Future<void> stop() async {
     if (_closed && _eeg == null) return;
     _closed = true;
+    _sessionEpoch++;
     _flushTimer?.cancel();
     _flushTimer = null;
     await _sub?.cancel();

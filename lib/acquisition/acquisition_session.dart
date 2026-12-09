@@ -623,15 +623,8 @@ class AcquisitionSession {
         );
       }
 
-      await _lsl.start(
-        enabled: _settings.lslEnabled,
-        sourceId: device.remoteId.str,
-        hostname: _settings.hostname,
-        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-      );
-      if (!_isEpochCurrent(epoch)) return;
-
+      // Enter Streaming before LSL/network — outlet create can take many
+      // seconds on iOS (Bonjour / local-network) and must not hold Preparing.
       _acceptPackets = true;
       _reconnectAttempt = 0;
       _startRateMonitor();
@@ -665,8 +658,23 @@ class AcquisitionSession {
         epoch: epoch,
       );
 
-      // Network streaming and remote session sync are best-effort and must
-      // never gate BLE/CSV startup.
+      // LSL, network, and remote sync are best-effort and must never gate
+      // BLE/CSV startup or keep the UI stuck on Preparing.
+      unawaited(() async {
+        await _lsl.start(
+          enabled: _settings.lslEnabled,
+          sourceId: device.remoteId.str,
+          hostname: _settings.hostname,
+          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+        );
+        // Late outlet create after Stop/reconnect must not leave LSL live.
+        if (!_isEpochCurrent(epoch)) {
+          try {
+            await _lsl.stop();
+          } catch (_) {}
+        }
+      }());
       unawaited(
         _network.configure(
           settings: _settings,
