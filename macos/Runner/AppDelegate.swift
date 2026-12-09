@@ -9,6 +9,10 @@ class AppDelegate: FlutterAppDelegate {
   private let popoverController = MenuBarPopoverViewController()
   /// Last tray overlay key from Dart (`recording`, `recordingDim`, …).
   private var lastIconKey: String = "noHeadset"
+  /// Control Center autosave slot; rotated only if a plain rebuild stays unhosted.
+  private var statusAutosaveName: String = "EmotivAcqLoggerStatus"
+  private var didRebuildForUnhosted = false
+  private var didRotateAutosaveForUnhosted = false
 
   override func applicationShouldTerminateAfterLastWindowClosed(
     _ sender: NSApplication
@@ -41,14 +45,19 @@ class AppDelegate: FlutterAppDelegate {
     setupPopover()
     setupMethodChannel()
 
-    // LSUIElement=true → already .accessory at launch. Do NOT call
-    // setActivationPolicy(.accessory) here: on macOS 26 that conflict can get the
-    // status item permanently blocked by Control Center.
-    mainFlutterWindow?.orderOut(nil)
+    // LSUIElement=true → .accessory at process start. Show the main window
+    // immediately (flips to .regular + Dock). Do NOT call
+    // setActivationPolicy(.accessory) at launch: on macOS 26 that conflict can
+    // get the status item permanently blocked by Control Center.
     rebuildStatusItem(reason: "didFinishLaunching")
+    showMainWindow(notifyDart: false)
 
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-      self?.logStatusItemHealth(reason: "t+1.5s")
+      self?.recoverUnhostedStatusItemIfNeeded(reason: "t+1.5s")
+    }
+    // Hosting after an autosave rotate can take another beat.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+      self?.recoverUnhostedStatusItemIfNeeded(reason: "t+3s")
     }
   }
 
@@ -65,7 +74,7 @@ class AppDelegate: FlutterAppDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     // Set autosaveName before isVisible so Control Center restores the right slot.
     if #available(macOS 10.12, *) {
-      item.autosaveName = "EmotivAcquisition"
+      item.autosaveName = statusAutosaveName
     }
 
     guard let button = item.button else {
@@ -93,6 +102,45 @@ class AppDelegate: FlutterAppDelegate {
     statusItem = item
 
     logStatusItemHealth(reason: reason)
+  }
+
+  private func isStatusItemHealthy() -> Bool {
+    guard let item = statusItem, item.isVisible else { return false }
+    guard let window = item.button?.window else { return false }
+    // Control Center can attach a window that never lands in the menu bar
+    // (origin at 0,-N). Require a real on-screen menubar frame.
+    let frame = window.frame
+    guard frame.height >= 16, frame.width >= 8 else { return false }
+    guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(frame) })
+            ?? NSScreen.main
+    else { return false }
+    let menuBarMinY = screen.frame.maxY - 40
+    return frame.maxY >= menuBarMinY
+  }
+
+  private func recoverUnhostedStatusItemIfNeeded(reason: String) {
+    logStatusItemHealth(reason: reason)
+    guard !isStatusItemHealthy() else { return }
+    // macOS 26 often leaves the first status item unhosted; a delayed rebuild
+    // alone usually places it. Only rotate autosaveName if that still fails.
+    if !didRebuildForUnhosted {
+      didRebuildForUnhosted = true
+      NSLog("[MenuBar] unhosted status item; rebuilding once (%@)", reason)
+    } else if !didRotateAutosaveForUnhosted {
+      didRotateAutosaveForUnhosted = true
+      statusAutosaveName = "EmotivAcqLoggerStatusAlt"
+      NSLog(
+        "[MenuBar] still unhosted; rotating autosaveName to %@",
+        statusAutosaveName
+      )
+    } else {
+      NSLog("[MenuBar] unhosted status item; rebuilding (%@)", reason)
+    }
+    rebuildStatusItem(reason: "\(reason)-recover")
+    // Log again after a short delay — CC often places the window after create.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+      self?.logStatusItemHealth(reason: "\(reason)-after-recover-settled")
+    }
   }
 
   private func logStatusItemHealth(reason: String) {
@@ -156,18 +204,18 @@ class AppDelegate: FlutterAppDelegate {
         self?.showMainWindow(notifyDart: false)
         result(nil)
       case "hideWindow":
-        // Policy flip only when leaving .regular (after Open Window). Hide while
-        // already accessory must not call setActivationPolicy — that drops items.
-        self?.hideMainWindow(changePolicy: true)
+        // Never flip to .accessory — that drops the Dock and destroys status items.
+        self?.hideMainWindow()
         result(nil)
       case "ensureStatusItem":
-        if self?.statusItem == nil {
-          self?.rebuildStatusItem(reason: "dart-ensureStatusItem")
-        } else {
-          self?.statusItem?.isVisible = true
-          self?.logStatusItemHealth(reason: "dart-ensureStatusItem-existing")
-        }
+        // Always rebuild: a non-nil Swift ref can still be a zombie after
+        // activation-policy churn or Control Center unhosting.
+        // Do not recover/rotate here — Control Center hosting often lags ~1s;
+        // applicationDidFinishLaunching's t+1.5s pass handles that.
+        self?.rebuildStatusItem(reason: "dart-ensureStatusItem")
         result(nil)
+      case "statusItemHealthy":
+        result(self?.isStatusItemHealthy() ?? false)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -307,6 +355,7 @@ class AppDelegate: FlutterAppDelegate {
     if NSApp.activationPolicy() != .regular {
       NSApp.setActivationPolicy(.regular)
       rebuildStatusItem(reason: "showMainWindow-policy")
+      scheduleHostedStatusItemCheck(reason: "showMainWindow-settle")
     }
     NSApp.activate(ignoringOtherApps: true)
     if let window = mainFlutterWindow {
@@ -319,14 +368,19 @@ class AppDelegate: FlutterAppDelegate {
     }
   }
 
-  private func hideMainWindow(changePolicy: Bool) {
+  /// Hide the Flutter window without changing activation policy.
+  /// Staying `.regular` keeps the Dock as a restore path and avoids AppKit
+  /// destroying NSStatusItems on macOS 26.
+  private func hideMainWindow() {
     popover?.performClose(nil)
     mainFlutterWindow?.orderOut(nil)
-    // Only flip policy when leaving .regular. Accessory→accessory is a no-op
-    // that still destroys every NSStatusItem if we call setActivationPolicy.
-    if changePolicy, NSApp.activationPolicy() == .regular {
-      NSApp.setActivationPolicy(.accessory)
-      rebuildStatusItem(reason: "hideMainWindow-policy")
+    rebuildStatusItem(reason: "hideMainWindow")
+    scheduleHostedStatusItemCheck(reason: "hideMainWindow-settle")
+  }
+
+  private func scheduleHostedStatusItemCheck(reason: String) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+      self?.recoverUnhostedStatusItemIfNeeded(reason: reason)
     }
   }
 }

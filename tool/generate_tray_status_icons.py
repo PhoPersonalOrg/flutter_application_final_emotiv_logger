@@ -1,4 +1,4 @@
-"""Generate tray base + tray_status_* PNG/ICO overlays from the headset app icon."""
+"""Generate tray base + tray_status_* PNG/ICO overlays and Apple AppIcons from the headset app icon."""
 
 from __future__ import annotations
 
@@ -10,6 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_PATH = ROOT / "EXTERNAL" / "icons" / "app-icon-black-headset.png"
 OUT_DIR = ROOT / "assets"
 WIN_APP_ICON = ROOT / "windows" / "runner" / "resources" / "app_icon.ico"
+MACOS_APPICONSET = (
+    ROOT / "macos" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
+)
+IOS_APPICONSET = ROOT / "ios" / "Runner" / "Assets.xcassets" / "AppIcon.appiconset"
 SIZE = 32
 # Status overlays are composited at 32px; keep small ICO embeds for those.
 STATUS_ICO_SIZES = [(32, 32), (16, 16)]
@@ -17,6 +21,33 @@ STATUS_ICO_SIZES = [(32, 32), (16, 16)]
 # Largest size first so viewers / System.Drawing.Icon default to that frame.
 TRAY_ICO_SIZES = [(48, 48), (32, 32), (16, 16)]
 APP_ICO_SIZES = [(256, 256), (48, 48), (32, 32), (16, 16)]
+# Unique PNG filenames already declared in Contents.json (pixel size → name).
+MACOS_APP_ICONS: dict[int, str] = {
+    16: "app_icon_16.png",
+    32: "app_icon_32.png",
+    64: "app_icon_64.png",
+    128: "app_icon_128.png",
+    256: "app_icon_256.png",
+    512: "app_icon_512.png",
+    1024: "app_icon_1024.png",
+}
+IOS_APP_ICONS: dict[str, int] = {
+    "Icon-App-20x20@1x.png": 20,
+    "Icon-App-20x20@2x.png": 40,
+    "Icon-App-20x20@3x.png": 60,
+    "Icon-App-29x29@1x.png": 29,
+    "Icon-App-29x29@2x.png": 58,
+    "Icon-App-29x29@3x.png": 87,
+    "Icon-App-40x40@1x.png": 40,
+    "Icon-App-40x40@2x.png": 80,
+    "Icon-App-40x40@3x.png": 120,
+    "Icon-App-60x60@2x.png": 120,
+    "Icon-App-60x60@3x.png": 180,
+    "Icon-App-76x76@1x.png": 76,
+    "Icon-App-76x76@2x.png": 152,
+    "Icon-App-83.5x83.5@2x.png": 167,
+    "Icon-App-1024x1024@1x.png": 1024,
+}
 
 
 def plate(d: ImageDraw.ImageDraw, alpha: int = 180) -> None:
@@ -101,6 +132,24 @@ def make_badge(base: Image.Image, draw_fn, stem: str, alpha: int = 255) -> None:
     save_ico(out, OUT_DIR / f"{stem}.ico", STATUS_ICO_SIZES)
 
 
+def save_rgb_png(img: Image.Image, path: Path, size: int) -> None:
+    """Write an opaque RGB PNG (no alpha) for Apple App Store / asset catalogs."""
+    rgb = img.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rgb.save(path, "PNG")
+    print(f"wrote {path} {rgb.size} mode={rgb.mode}")
+
+
+def write_macos_app_icons(source: Image.Image) -> None:
+    for size, filename in MACOS_APP_ICONS.items():
+        save_rgb_png(source, MACOS_APPICONSET / filename, size)
+
+
+def write_ios_app_icons(source: Image.Image) -> None:
+    for filename, size in IOS_APP_ICONS.items():
+        save_rgb_png(source, IOS_APPICONSET / filename, size)
+
+
 def main() -> None:
     source = load_source()
     base = write_base(source)
@@ -109,6 +158,8 @@ def main() -> None:
     make_badge(base, draw_connected, "tray_status_connected", 255)
     make_badge(base, draw_no_headset, "tray_status_no_headset", 255)
     make_badge(base, draw_error, "tray_status_error", 255)
+    write_macos_app_icons(source)
+    write_ios_app_icons(source)
 
 
 if __name__ == "__main__":

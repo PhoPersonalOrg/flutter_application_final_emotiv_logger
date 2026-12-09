@@ -121,6 +121,11 @@ class DesktopTrayController with WindowListener, TrayListener {
         await windowManager.show(inactive: true);
         await windowManager.hide();
         await windowManager.setSkipTaskbar(true);
+      } else if (Platform.isMacOS) {
+        // macOS: main window is supposed to appear on launch; native
+        // showMainWindow also flips activation policy to .regular.
+        await windowManager.show();
+        await windowManager.focus();
       } else {
         await windowManager.hide();
       }
@@ -133,7 +138,9 @@ class DesktopTrayController with WindowListener, TrayListener {
       _initialized = true;
       // Never call setSkipTaskbar on macOS — it flips NSApplication activation
       // policy and AppKit removes the status item.
+      await _invokeMac('showWindow');
       await _invokeMac('ensureStatusItem');
+      unawaited(_recoverMacStatusItemIfUnhealthy());
       return;
     }
 
@@ -199,6 +206,8 @@ class DesktopTrayController with WindowListener, TrayListener {
     if (Platform.isMacOS) {
       await windowManager.hide();
       await _invokeMac('hideWindow');
+      // Recreate the menu-bar item after hide (no activation-policy churn).
+      await _invokeMac('ensureStatusItem');
       return;
     }
     if (!usesPackageTray) return;
@@ -251,6 +260,36 @@ class DesktopTrayController with WindowListener, TrayListener {
       await _channel.invokeMethod<void>(method, args);
     } catch (e) {
       debugPrint('DesktopTray macOS $method failed: $e');
+    }
+  }
+
+  Future<bool> _macStatusItemHealthy() async {
+    if (!Platform.isMacOS || !_initialized) return false;
+    try {
+      final healthy = await _channel.invokeMethod<bool>('statusItemHealthy');
+      return healthy ?? false;
+    } catch (e) {
+      debugPrint('DesktopTray macOS statusItemHealthy failed: $e');
+      return false;
+    }
+  }
+
+  /// Debug-only escape hatch: if Control Center never hosts the status item,
+  /// show the main window so development is not locked out.
+  Future<void> _recoverMacStatusItemIfUnhealthy() async {
+    if (!Platform.isMacOS || !_initialized) return;
+    // Native hosting on macOS 26 often settles around ~1.5s; wait past that.
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    if (await _macStatusItemHealthy()) return;
+    debugPrint('DesktopTray: macOS status item unhealthy; rebuilding');
+    await _invokeMac('ensureStatusItem');
+    await Future<void>.delayed(const Duration(milliseconds: 800));
+    if (await _macStatusItemHealthy()) return;
+    if (kDebugMode) {
+      debugPrint(
+        'DesktopTray: macOS status item still unhosted; showing window (debug)',
+      );
+      await showWindow();
     }
   }
 
