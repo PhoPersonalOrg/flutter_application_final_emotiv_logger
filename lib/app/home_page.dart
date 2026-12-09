@@ -122,7 +122,7 @@ class _Body extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final health = state.health;
-    final plotAsync = ref.watch(liveEegPlotSnapshotProvider);
+    final plotUi = ref.watch(liveEegPlotProvider);
     final sessionActive = state is AcquisitionStreaming ||
         state is AcquisitionPreparing ||
         state is AcquisitionConnecting ||
@@ -176,7 +176,15 @@ class _Body extends ConsumerWidget {
         ],
         _SignalPreviewCard(
           sessionActive: sessionActive,
-          snapshot: plotAsync.value ?? LiveEegPlotSnapshot.empty,
+          plotUi: plotUi,
+          onPanPixels: (dx, plotWidth) {
+            ref
+                .read(liveEegPlotProvider.notifier)
+                .panByPixels(dx: dx, plotWidth: plotWidth);
+          },
+          onSyncToLive: () {
+            ref.read(liveEegPlotProvider.notifier).syncToLive();
+          },
         ),
       ],
     );
@@ -465,14 +473,19 @@ class _Controls extends ConsumerWidget {
 class _SignalPreviewCard extends StatelessWidget {
   const _SignalPreviewCard({
     required this.sessionActive,
-    required this.snapshot,
+    required this.plotUi,
+    required this.onPanPixels,
+    required this.onSyncToLive,
   });
 
   final bool sessionActive;
-  final LiveEegPlotSnapshot snapshot;
+  final LiveEegPlotUiState plotUi;
+  final void Function(double dx, double plotWidth) onPanPixels;
+  final VoidCallback onSyncToLive;
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = plotUi.snapshot;
     final overallCq = snapshot.latestOverallCq;
     final tier = snapshot.latestTier;
     final hasCq = snapshot.hasSamples && overallCq > 0;
@@ -491,6 +504,18 @@ class _SignalPreviewCard extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
+                if (plotUi.showLiveButton) ...[
+                  TextButton.icon(
+                    onPressed: onSyncToLive,
+                    icon: const Icon(Icons.skip_next, size: 18),
+                    label: const Text('Live'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 _CqReadoutChip(
                   overallCq: overallCq,
                   tier: tier,
@@ -522,11 +547,14 @@ class _SignalPreviewCard extends StatelessWidget {
                 snapshot: snapshot,
                 streaming: sessionActive,
                 height: 184,
+                scrubEnabled: plotUi.canScrub || sessionActive,
+                onPanPixels: onPanPixels,
               ),
               const SizedBox(height: 8),
               ContactQualityHistoryStrip(
                 cqHistoryTiers: snapshot.cqHistoryTiers,
                 cqHistoryChannelTiers: snapshot.cqHistoryChannelTiers,
+                maxBins: LiveEegRingBuffer.defaultCqViewBins,
                 height: 40,
               ),
               const SizedBox(height: 10),
@@ -537,7 +565,9 @@ class _SignalPreviewCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                'Per-electrode Contact Quality (14 sensors · 2 Hz refresh)',
+                plotUi.showLiveButton
+                    ? 'Drag EEG horizontally to scrub · Live re-syncs to newest'
+                    : 'Per-electrode Contact Quality (14 sensors · 2 Hz refresh)',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Colors.grey.shade600,
                     ),

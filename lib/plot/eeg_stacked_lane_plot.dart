@@ -10,6 +10,9 @@ import 'live_eeg_ring_buffer.dart';
 ///
 /// Uses a pure `CustomPainter` over pre-downsampled `Float64List` series — no
 /// third-party chart widgets — so 20 Hz repaints stay sub-millisecond.
+///
+/// Optional [onPanPixels] enables horizontal scrub: drag right to inspect
+/// older buffered samples (caller unfollows live and applies lag).
 class EegStackedLanePlot extends StatelessWidget {
   const EegStackedLanePlot({
     super.key,
@@ -17,12 +20,21 @@ class EegStackedLanePlot extends StatelessWidget {
     this.streaming = true,
     this.channelNames = EegSample.channelNames,
     this.height = 196,
+    this.onPanPixels,
+    this.scrubEnabled = false,
   });
 
   final LiveEegPlotSnapshot snapshot;
   final bool streaming;
   final List<String> channelNames;
   final double height;
+
+  /// Called with horizontal drag delta and the plot drawable width (excluding
+  /// the channel-label gutter). Positive [dx] = finger moved right.
+  final void Function(double dx, double plotWidth)? onPanPixels;
+
+  /// When true, horizontal drag gestures are armed for scrubbing.
+  final bool scrubEnabled;
 
   /// High-contrast 14-channel spectral palette inspired by pyPhoTimeline's
   /// `nipy_spectral` channel colors, tuned for dark EEG plot backgrounds.
@@ -43,8 +55,59 @@ class EegStackedLanePlot extends StatelessWidget {
     Color(0xFFEC407A), // AF4
   ];
 
+  static const double labelGutterWidth = 34.0;
+  static const double rightPad = 6.0;
+
   @override
   Widget build(BuildContext context) {
+    Widget plot = RepaintBoundary(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomPaint(
+            painter: _EegStackedLanePainter(
+              snapshot: snapshot,
+              channelNames: channelNames,
+            ),
+          ),
+          if (!snapshot.hasSamples)
+            Center(
+              child: Text(
+                streaming
+                    ? 'Waiting for EEG packets…'
+                    : 'Idle — connect headset to stream raw EEG',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Colors.white70,
+                    ),
+              ),
+            ),
+          if (snapshot.isScrubbing)
+            const Positioned(
+              right: 8,
+              top: 6,
+              child: _ScrubbingBadge(),
+            ),
+        ],
+      ),
+    );
+
+    if (scrubEnabled && onPanPixels != null) {
+      plot = LayoutBuilder(
+        builder: (context, constraints) {
+          final plotWidth =
+              (constraints.maxWidth - labelGutterWidth - rightPad)
+                  .clamp(1.0, constraints.maxWidth);
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragUpdate: (details) {
+              onPanPixels!(details.delta.dx, plotWidth);
+            },
+            child: plot,
+          );
+        },
+      );
+    }
+
     return SizedBox(
       height: height,
       width: double.infinity,
@@ -52,30 +115,30 @@ class EegStackedLanePlot extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         child: ColoredBox(
           color: const Color(0xFF14181F),
-          child: RepaintBoundary(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CustomPaint(
-                  painter: _EegStackedLanePainter(
-                    snapshot: snapshot,
-                    channelNames: channelNames,
-                  ),
-                ),
-                if (!snapshot.hasSamples)
-                  Center(
-                    child: Text(
-                      streaming
-                          ? 'Waiting for EEG packets…'
-                          : 'Idle — connect headset to stream raw EEG',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white70,
-                          ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+          child: plot,
+        ),
+      ),
+    );
+  }
+}
+
+class _ScrubbingBadge extends StatelessWidget {
+  const _ScrubbingBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: const Text(
+        'Paused',
+        style: TextStyle(
+          color: Colors.white70,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
@@ -91,20 +154,22 @@ class _EegStackedLanePainter extends CustomPainter {
   final LiveEegPlotSnapshot snapshot;
   final List<String> channelNames;
 
-  static const double _labelGutterWidth = 34.0;
-  static const double _rightPad = 6.0;
   static const double _verticalPad = 4.0;
   static const double _laneInnerMarginFrac = 0.12;
 
   @override
   void paint(Canvas canvas, Size size) {
     final laneCount = channelNames.length;
-    if (laneCount == 0 || size.width <= _labelGutterWidth + _rightPad) return;
+    if (laneCount == 0 ||
+        size.width <=
+            EegStackedLanePlot.labelGutterWidth + EegStackedLanePlot.rightPad) {
+      return;
+    }
 
     final usableHeight = (size.height - 2 * _verticalPad).clamp(1.0, size.height);
     final laneHeight = usableHeight / laneCount;
-    final plotLeft = _labelGutterWidth;
-    final plotRight = size.width - _rightPad;
+    final plotLeft = EegStackedLanePlot.labelGutterWidth;
+    final plotRight = size.width - EegStackedLanePlot.rightPad;
     final plotWidth = plotRight - plotLeft;
 
     // Subtle gutter separator + horizontal lane guides.
@@ -148,11 +213,11 @@ class _EegStackedLanePainter extends CustomPainter {
           height: 1.0,
         ),
       );
-      textPainter.layout(maxWidth: _labelGutterWidth - 4);
+      textPainter.layout(maxWidth: EegStackedLanePlot.labelGutterWidth - 4);
       textPainter.paint(
         canvas,
         Offset(
-          _labelGutterWidth - textPainter.width - 4,
+          EegStackedLanePlot.labelGutterWidth - textPainter.width - 4,
           laneCenterY - textPainter.height * 0.5,
         ),
       );
@@ -244,6 +309,8 @@ class _EegStackedLanePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _EegStackedLanePainter oldDelegate) {
     return oldDelegate.snapshot.revision != snapshot.revision ||
+        oldDelegate.snapshot.lagSamples != snapshot.lagSamples ||
+        oldDelegate.snapshot.sampleCount != snapshot.sampleCount ||
         oldDelegate.channelNames != channelNames;
   }
 }

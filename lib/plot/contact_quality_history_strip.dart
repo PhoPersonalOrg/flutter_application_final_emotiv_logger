@@ -17,7 +17,7 @@ class ContactQualityHistoryStrip extends StatelessWidget {
     super.key,
     required this.cqHistoryTiers,
     this.cqHistoryChannelTiers,
-    this.maxBins = LiveEegRingBuffer.defaultCqHistoryBins,
+    this.maxBins = LiveEegRingBuffer.defaultCqViewBins,
     this.channelCount = EegSample.channelCount,
     this.height = 44,
   });
