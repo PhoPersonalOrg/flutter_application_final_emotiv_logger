@@ -319,6 +319,102 @@ class AcquisitionSession {
     await StreamingForegroundService.ensureStopped(epoch: epoch);
   }
 
+  /// Close the current CSV/XDF session folder and open a new one without
+  /// dropping BLE, LSL, or the network sink.
+  Future<void> splitRecording() async {
+    if (!BleFsmPolicy.canSplit(_state)) return;
+    final streaming = _state as AcquisitionStreaming;
+    final identity = _identity;
+    final device = _device;
+    if (identity == null || device == null) return;
+
+    final epoch = _opEpoch;
+    _acceptPackets = false;
+    try {
+      await _csv.flush();
+      await _xdf.flush();
+    } catch (_) {}
+    try {
+      await _csv.stop();
+    } catch (_) {}
+    try {
+      await _xdf.stop();
+    } catch (_) {}
+    unawaited(_liveSync.stop(timeout: const Duration(seconds: 60)));
+    if (!_isEpochCurrent(epoch)) return;
+
+    var sessionPath = '';
+    try {
+      final csvStart = await _csv.startSession(
+        saveDirectory: _settings.saveDirectory,
+        identity: identity,
+        headsetConfig: _headsetConfig,
+        eegResolutionBits: _headsetConfig.eegResolutionBits,
+        headbandPosition: _settings.headbandPosition,
+        negotiatedMtu: _negotiatedMtu,
+      );
+      sessionPath = csvStart.sessionPath;
+      _mutateHealth(
+        (h) => h.copyWith(
+          csvSessionPath: csvStart.sessionPath,
+          csvMessage: csvStart.message,
+          csvUsingFallback: csvStart.usedFallback,
+        ),
+      );
+    } catch (e) {
+      _mutateHealth(
+        (h) => h.copyWith(
+          csvMessage: 'CSV split failed: $e (acquisition continues)',
+          csvUsingFallback: true,
+        ),
+      );
+    }
+    if (!_isEpochCurrent(epoch)) return;
+
+    try {
+      await _xdf.startSession(
+        enabled: _settings.xdfEnabled,
+        sessionDir: sessionPath.isEmpty ? null : sessionPath,
+        sourceId: device.remoteId.str,
+        hostname: _settings.hostname,
+        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+      );
+    } catch (e) {
+      _mutateHealth(
+        (h) => h.copyWith(
+          xdfMessage: 'XDF split failed: $e (acquisition continues)',
+          clearXdfPath: true,
+        ),
+      );
+    }
+    if (!_isEpochCurrent(epoch)) return;
+
+    if (sessionPath.isNotEmpty) {
+      unawaited(
+        _liveSync.start(
+          sessionPath: sessionPath,
+          settings: _settings,
+          flushCsv: () async {
+            await _csv.flush();
+            await _xdf.flush();
+          },
+        ),
+      );
+    }
+
+    _acceptPackets = true;
+    _emit(
+      AcquisitionStreaming(
+        deviceName: streaming.deviceName,
+        sessionDir: sessionPath.isEmpty
+            ? (_health.csvSessionPath ?? streaming.sessionDir)
+            : sessionPath,
+        health: _health,
+      ),
+    );
+  }
+
   Future<void> flush() async {
     await _csv.flush();
     await _xdf.flush();

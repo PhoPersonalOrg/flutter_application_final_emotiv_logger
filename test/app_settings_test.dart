@@ -51,6 +51,51 @@ void main() {
     expect(loaded.xdfEnabled, isFalse);
   });
 
+  test('platformDefaultHostname prefers system hostname on desktop', () {
+    if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      expect(AppSettings.platformDefaultHostname, AppSettings.defaultHostname);
+      return;
+    }
+    final host = Platform.localHostname.trim();
+    if (host.isNotEmpty && host != 'localhost') {
+      expect(AppSettings.platformDefaultHostname, host);
+      expect(
+        AppSettings.platformDefaultHostname,
+        isNot(anyOf('Windows', 'Mac', 'Linux')),
+      );
+    } else {
+      expect(
+        AppSettings.platformDefaultHostname,
+        anyOf('Windows', 'Mac', 'Linux'),
+      );
+    }
+  });
+
+  test('load migrates legacy OS-label hostname to platform default', () async {
+    if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      return;
+    }
+    final sentinel = Platform.isWindows
+        ? 'Windows'
+        : Platform.isMacOS
+            ? 'Mac'
+            : 'Linux';
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.hostname': sentinel,
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.hostname, AppSettings.platformDefaultHostname);
+    expect(AppSettings.isLegacyPlatformHostname(sentinel), isTrue);
+  });
+
+  test('load keeps custom hostname even if it resembles an OS name', () async {
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.hostname': 'LabHost',
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.hostname, 'LabHost');
+  });
+
   test('CsvSink writes spec-compliant session.json, eeg.csv, motion.csv, cq.csv, and raw.csv', () async {
     final tmpDir = await Directory.systemTemp.createTemp('csv_sink_spec_');
     addTearDown(() => tmpDir.delete(recursive: true));
@@ -142,5 +187,39 @@ void main() {
       startsWith('wall_ms,mono_us,counter,overall_cq,battery_pct,qAF3,'),
     );
     expect(cqLines[1], startsWith('5000,1000,255,82,74,4,4,2,1,'));
+  });
+
+  test('CsvSink start/stop/start rotates into a second session folder', () async {
+    final tmpDir = await Directory.systemTemp.createTemp('csv_split_');
+    addTearDown(() => tmpDir.delete(recursive: true));
+
+    final hub = SampleHub(onHealth: (_) {});
+    final csv = CsvSink(hub: hub);
+    final identity = DeviceIdentityResolver().resolveBleIdentity(
+      deviceName: 'EPOCX (E50202E9)',
+      dis0x2A25Bytes: CryptoCodec.hexToBytes('e50202e92b'),
+      firmwareVersion: 0x0752,
+      keyMode: 1,
+    );
+
+    final first = await csv.startSession(
+      saveDirectory: tmpDir.path,
+      identity: identity,
+    );
+    await csv.stop();
+    final second = await csv.startSession(
+      saveDirectory: tmpDir.path,
+      identity: identity,
+    );
+    await csv.stop();
+    await hub.dispose();
+
+    expect(first.sessionPath, isNot(second.sessionPath));
+    expect(Directory(first.sessionPath).existsSync(), isTrue);
+    expect(Directory(second.sessionPath).existsSync(), isTrue);
+    final firstMeta = jsonDecode(
+      await File('${first.sessionPath}/session.json').readAsString(),
+    ) as Map<String, dynamic>;
+    expect(firstMeta['recordingStatus'], 'complete');
   });
 }
