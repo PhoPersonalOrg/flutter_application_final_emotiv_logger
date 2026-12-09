@@ -321,13 +321,17 @@ class SessionListNotifier extends AsyncNotifier<List<SessionRecord>> {
   @override
   Future<List<SessionRecord>> build() async {
     final settings = ref.watch(settingsProvider);
-    // Rebuild when acquisition state changes so the active session flag updates.
-    ref.watch(acquisitionStateProvider);
-    final session = ref.read(acquisitionSessionProvider);
+    // Only rebuild when the active CSV path changes (start/stop), not on every
+    // streaming health tick (~128 Hz packet counters).
+    final activePath = ref.watch(
+      acquisitionStateProvider.select(
+        (async) => async.valueOrNull?.activeCsvSessionPath,
+      ),
+    );
     return SessionLibrary.listSessions(
       saveDirectory: settings.saveDirectory,
       // Only mark active while CSV is open / flushing — not after Idle Stop.
-      activeSessionPath: session.state.activeCsvSessionPath,
+      activeSessionPath: activePath,
     );
   }
 

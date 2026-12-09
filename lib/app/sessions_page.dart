@@ -102,6 +102,8 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
             _BackgroundTransferBanner(state: transferState),
           Expanded(
             child: sessionsAsync.when(
+              skipLoadingOnReload: true,
+              skipLoadingOnRefresh: true,
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (e, _) => Center(child: Text('Error: $e')),
               data: (sessions) {
@@ -139,6 +141,7 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
                       ].join(' · ');
 
                       return ListTile(
+                        key: ValueKey(s.path),
                         leading: _selectMode
                             ? Checkbox(
                                 value: selected,
