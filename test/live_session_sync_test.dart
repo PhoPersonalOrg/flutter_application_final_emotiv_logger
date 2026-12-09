@@ -338,10 +338,10 @@ void main() {
     },
   );
 
-  test('dropboxLiveSync defaults true and migrates auto-upload key', () async {
+  test('dropboxLiveSync defaults false and migrates auto-upload key', () async {
     SharedPreferences.setMockInitialValues({});
     final empty = await SharedPreferences.getInstance();
-    expect(AppSettingsRepository.resolveDropboxLiveSync(empty), isTrue);
+    expect(AppSettingsRepository.resolveDropboxLiveSync(empty), isFalse);
 
     SharedPreferences.setMockInitialValues({
       'acq.v1.dropboxAutoUpload': false,

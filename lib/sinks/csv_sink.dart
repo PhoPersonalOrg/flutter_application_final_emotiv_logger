@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
 import '../app/save_directory_access.dart';
 import '../app/save_directory_policy.dart';
 import '../decode/crypto_codec.dart';
@@ -153,7 +154,7 @@ class CsvSink {
       'startedAt': startedAt.toIso8601String(),
       'recordingStatus': 'recording',
       'gps': null,
-      'gps_status': 'pending',
+      'gps_status': 'disabled',
       'btKeyHex': identity.btKeyHex,
       'disSerialHex': identity.disSerialHex,
       'serialSource': 'ble_hex',
@@ -203,7 +204,10 @@ class CsvSink {
       if (!_closed) unawaited(flush());
     });
     _sub = hub.csvAvailable.listen((_) => _onCsvAvailable());
-    unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
+    // GPS capture is feature-flagged off (was hanging iOS prepare / permissions).
+    if (AcquisitionFeatureFlags.gps) {
+      unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
+    }
     return sessionDir.path;
   }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../app/settings.dart';
@@ -21,6 +22,7 @@ import '../sinks/lsl_sink.dart';
 import '../sinks/network_sink.dart';
 import '../sinks/sample_hub.dart';
 import '../sinks/xdf_sink.dart';
+import 'acquisition_feature_flags.dart';
 import 'ble_fsm_policy.dart';
 import 'session_subscriptions.dart';
 import 'streaming_foreground_service.dart';
@@ -156,7 +158,8 @@ class AcquisitionSession {
           motionRateHz: _headsetConfig.memsRateHz.toDouble(),
         ),
       );
-      if (_state is AcquisitionStreaming &&
+      if (AcquisitionFeatureFlags.lsl &&
+          _state is AcquisitionStreaming &&
           _device != null &&
           (prev.lslEnabled != settings.lslEnabled ||
               prev.hostname.trim() != settings.hostname.trim())) {
@@ -371,26 +374,28 @@ class AcquisitionSession {
     }
     if (!_isEpochCurrent(epoch)) return;
 
-    try {
-      await _xdf.startSession(
-        enabled: _settings.xdfEnabled,
-        sessionDir: sessionPath.isEmpty ? null : sessionPath,
-        sourceId: device.remoteId.str,
-        hostname: _settings.hostname,
-        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-      );
-    } catch (e) {
-      _mutateHealth(
-        (h) => h.copyWith(
-          xdfMessage: 'XDF split failed: $e (acquisition continues)',
-          clearXdfPath: true,
-        ),
-      );
+    if (AcquisitionFeatureFlags.xdf && _settings.xdfEnabled) {
+      try {
+        await _xdf.startSession(
+          enabled: true,
+          sessionDir: sessionPath.isEmpty ? null : sessionPath,
+          sourceId: device.remoteId.str,
+          hostname: _settings.hostname,
+          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+        );
+      } catch (e) {
+        _mutateHealth(
+          (h) => h.copyWith(
+            xdfMessage: 'XDF split failed: $e (acquisition continues)',
+            clearXdfPath: true,
+          ),
+        );
+      }
     }
     if (!_isEpochCurrent(epoch)) return;
 
-    if (sessionPath.isNotEmpty) {
+    if (AcquisitionFeatureFlags.liveSync && sessionPath.isNotEmpty) {
       unawaited(
         _liveSync.start(
           sessionPath: sessionPath,
@@ -463,10 +468,9 @@ class AcquisitionSession {
     try {
       // Drop any half-open OS link before a fresh connect attempt.
       try {
-        await device.disconnect();
+        await device.disconnect().timeout(const Duration(seconds: 5));
       } catch (_) {}
       if (!_isEpochCurrent(epoch)) return;
-
       await device.connect(
         timeout: const Duration(seconds: 15),
         license: License.nonprofit,
@@ -474,7 +478,7 @@ class AcquisitionSession {
       );
       if (!_isEpochCurrent(epoch)) {
         try {
-          await device.disconnect();
+          await device.disconnect().timeout(const Duration(seconds: 5));
         } catch (_) {}
         return;
       }
@@ -486,10 +490,11 @@ class AcquisitionSession {
       );
     } catch (e) {
       if (!_isEpochCurrent(epoch)) return;
-      await _forceDisconnect(device);
-      await _linkSubs.cancelAll();
+      // Leave Connecting before recovery I/O (same hang class as Preparing).
       _device = null;
+      await _linkSubs.cancelAll();
       _emitToScanningWithError('Connect failed: $e');
+      unawaited(_forceDisconnect(device));
     }
   }
 
@@ -559,19 +564,17 @@ class AcquisitionSession {
       );
     } catch (e) {
       if (!_isEpochCurrent(epoch)) return;
-      // queue:false skips FBP's per-device mutex so a hung setNotify/read
-      // cannot block disconnect forever.
-      try {
-        await device.disconnect(queue: false, timeout: 5);
-      } catch (_) {}
-      await _orderedTeardown(disconnectBle: true);
+      final name =
+          initialName.isEmpty ? (_preferredName ?? 'device') : initialName;
+      // Leave Preparing BEFORE any recovery I/O. Disconnect/LSL destroy can
+      // hang on native invokes; the chip must not stay stuck waiting for them.
       if (resumeReconnectOnFailure && !_userStopRequested) {
-        await _beginReconnectAttempt(
-          name: initialName.isEmpty ? (_preferredName ?? 'device') : initialName,
-        );
+        unawaited(_prepareFailureCleanup(device));
+        await _beginReconnectAttempt(name: name);
         return;
       }
       _emitToScanningWithError('Prepare failed: $e');
+      unawaited(_prepareFailureCleanup(device));
     }
   }
 
@@ -649,29 +652,39 @@ class AcquisitionSession {
       );
     }
 
-    // XDF is first-class alongside CSV; never abort BLE arming.
-    try {
-      await _xdf
-          .startSession(
-            enabled: _settings.xdfEnabled,
-            sessionDir: sessionPath.isEmpty ? null : sessionPath,
-            sourceId: device.remoteId.str,
-            hostname: _settings.hostname,
-            eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-            motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-          )
-          .timeout(const Duration(seconds: 5));
-    } catch (e) {
+    // XDF is optional and currently feature-flagged off (iOS prepare hang).
+    if (AcquisitionFeatureFlags.xdf && _settings.xdfEnabled) {
+      try {
+        await _xdf
+            .startSession(
+              enabled: true,
+              sessionDir: sessionPath.isEmpty ? null : sessionPath,
+              sourceId: device.remoteId.str,
+              hostname: _settings.hostname,
+              eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+              motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        _mutateHealth(
+          (h) => h.copyWith(
+            xdfMessage: 'XDF unavailable: $e (acquisition continues)',
+            clearXdfPath: true,
+          ),
+        );
+      }
+    } else {
       _mutateHealth(
         (h) => h.copyWith(
-          xdfMessage: 'XDF unavailable: $e (acquisition continues)',
+          xdfMessage: AcquisitionFeatureFlags.xdf
+              ? 'XDF disabled in settings'
+              : 'XDF temporarily disabled',
           clearXdfPath: true,
         ),
       );
     }
 
-    // Enter Streaming before LSL/network — outlet create / GPS must not
-    // hold Preparing.
+    // Enter Streaming before LSL/network — never gate on those features.
     _acceptPackets = true;
     _reconnectAttempt = 0;
     _startRateMonitor();
@@ -706,23 +719,25 @@ class AcquisitionSession {
       epoch: epoch,
     );
 
-    // LSL, network, and remote sync are best-effort and must never gate
-    // BLE/CSV startup or keep the UI stuck on Preparing.
-    unawaited(() async {
-      await _lsl.start(
-        enabled: _settings.lslEnabled,
-        sourceId: device.remoteId.str,
-        hostname: _settings.hostname,
-        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-      );
-      // Late outlet create after Stop/reconnect must not leave LSL live.
-      if (!_isEpochCurrent(epoch)) {
-        try {
-          await _lsl.stop();
-        } catch (_) {}
-      }
-    }());
+    // LSL / network / live sync are optional and feature-flagged.
+    if (AcquisitionFeatureFlags.lsl) {
+      unawaited(() async {
+        await _lsl.start(
+          enabled: _settings.lslEnabled,
+          sourceId: device.remoteId.str,
+          hostname: _settings.hostname,
+          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+        );
+        if (!_isEpochCurrent(epoch)) {
+          try {
+            await _lsl.stop();
+          } catch (_) {}
+        }
+      }());
+    } else {
+      unawaited(_lsl.start(enabled: false, sourceId: device.remoteId.str));
+    }
     unawaited(
       _network.configure(
         settings: _settings,
@@ -731,7 +746,7 @@ class AcquisitionSession {
         motionRateHz: _headsetConfig.memsRateHz.toDouble(),
       ),
     );
-    if (sessionPath.isNotEmpty) {
+    if (AcquisitionFeatureFlags.liveSync && sessionPath.isNotEmpty) {
       unawaited(
         _liveSync.start(
           sessionPath: sessionPath,
@@ -746,6 +761,7 @@ class AcquisitionSession {
   }
 
   void _emitPreparing(String deviceName, {required String phase}) {
+    debugPrint('[prepare] $phase');
     _mutateHealth((h) => h.copyWith(decodeMessage: phase));
     _emit(
       AcquisitionPreparing(
@@ -1417,12 +1433,64 @@ class AcquisitionSession {
     await _scanSubs.cancelAll();
   }
 
+  /// Best-effort link drop. Never blocks callers on a hung FBP method-channel
+  /// invoke: `queue: false` skips the per-device BLE mutex, and a Dart timeout
+  /// covers the case where native `disconnect` never returns.
   Future<void> _forceDisconnect(BluetoothDevice? device) async {
     final target = device ?? _device;
     if (target == null) return;
     try {
-      await target.disconnect();
+      await target
+          .disconnect(queue: false, timeout: 5)
+          .timeout(const Duration(seconds: 6));
     } catch (_) {}
+  }
+
+  /// Prepare-failure recovery: cancel subs, bound sink stops, never await
+  /// unbounded LSL outlet destroy. Safe to fire with [unawaited] after the UI
+  /// has already left [AcquisitionPreparing].
+  Future<void> _prepareFailureCleanup(BluetoothDevice device) async {
+    _acceptPackets = false;
+    _rateTimer?.cancel();
+    _rateTimer = null;
+    try {
+      await _scanSubs.cancelAll();
+    } catch (_) {}
+    try {
+      await _linkSubs.cancelAll();
+    } catch (_) {}
+    try {
+      await _decodeSub?.cancel();
+    } catch (_) {}
+    _decodeSub = null;
+
+    try {
+      await _csv.stop().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    try {
+      await _xdf.stop().timeout(const Duration(seconds: 3));
+    } catch (_) {}
+    unawaited(_liveSync.stop(timeout: const Duration(seconds: 5)));
+    // LSL destroy can hang on native isolate teardown — never await here.
+    unawaited(() async {
+      try {
+        await _lsl.stop().timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }());
+    try {
+      await _network.stop().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+
+    _hub.clear();
+    _lastEegMonoUs = null;
+
+    await _forceDisconnect(device);
+    if (identical(_device, device)) {
+      _device = null;
+    }
+    _negotiatedMtu = null;
+    _mutateHealth((h) => h.copyWith(clearHardwareTelemetry: true));
+    unawaited(StreamingForegroundService.ensureStopped(epoch: _opEpoch));
   }
 
   Future<void> _rememberPreferred({

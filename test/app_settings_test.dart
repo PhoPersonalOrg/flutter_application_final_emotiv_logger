@@ -18,7 +18,7 @@ void main() {
     const s = AppSettings();
     expect(s.hostname, AppSettings.defaultHostname);
     expect(s.headbandPosition, HeadbandPosition.top);
-    expect(s.dropboxLiveSync, isTrue);
+    expect(s.dropboxLiveSync, isFalse);
 
     final next = s.copyWith(
       lslEnabled: false,

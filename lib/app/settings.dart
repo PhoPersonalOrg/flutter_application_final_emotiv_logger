@@ -23,8 +23,8 @@ extension NetworkProtocolX on NetworkProtocol {
 class AppSettings {
   const AppSettings({
     this.saveDirectory,
-    this.lslEnabled = true,
-    this.xdfEnabled = true,
+    this.lslEnabled = false,
+    this.xdfEnabled = false,
     this.hostname = defaultHostname,
     this.headbandPosition = HeadbandPosition.top,
     this.useNetworkStream = false,
@@ -33,7 +33,7 @@ class AppSettings {
     this.networkProtocol = NetworkProtocol.udp,
     this.preferredDeviceId,
     this.preferredDeviceName,
-    this.dropboxLiveSync = true,
+    this.dropboxLiveSync = false,
     this.dropboxRemoteRoot = defaultDropboxRemoteRoot,
   });
 
@@ -161,15 +161,15 @@ class AppSettingsRepository {
   static const _dropboxAutoUploadKey = '${_prefix}dropboxAutoUpload';
   static const _dropboxRemoteRootKey = '${_prefix}dropboxRemoteRoot';
 
-  /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else true.
+  /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else off.
   static bool resolveDropboxLiveSync(SharedPreferences prefs) {
     if (prefs.containsKey(_dropboxLiveSyncKey)) {
-      return prefs.getBool(_dropboxLiveSyncKey) ?? true;
+      return prefs.getBool(_dropboxLiveSyncKey) ?? false;
     }
     if (prefs.containsKey(_dropboxAutoUploadKey)) {
-      return prefs.getBool(_dropboxAutoUploadKey) ?? true;
+      return prefs.getBool(_dropboxAutoUploadKey) ?? false;
     }
-    return true;
+    return false;
   }
 
   Future<AppSettings> load() async {
@@ -189,8 +189,8 @@ class AppSettingsRepository {
         AppSettings.isLegacyPlatformHostname(hostnameRaw);
     return AppSettings(
       saveDirectory: saveDirectory,
-      lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
-      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
+      lslEnabled: prefs.getBool(_lslEnabledKey) ?? false,
+      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? false,
       hostname: usePlatformDefault
           ? AppSettings.platformDefaultHostname
           : hostnameRaw,
