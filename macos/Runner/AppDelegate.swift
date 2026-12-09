@@ -7,6 +7,8 @@ class AppDelegate: FlutterAppDelegate {
   private var menuBarChannel: FlutterMethodChannel?
   private var popover: NSPopover?
   private let popoverController = MenuBarPopoverViewController()
+  /// Last tray overlay key from Dart (`recording`, `recordingDim`, …).
+  private var lastIconKey: String = "noHeadset"
 
   override func applicationShouldTerminateAfterLastWindowClosed(
     _ sender: NSApplication
@@ -75,24 +77,7 @@ class AppDelegate: FlutterAppDelegate {
 
     button.title = "EEG"
     button.imagePosition = .imageLeading
-    let symbolNames = [
-      "waveform.path.ecg",
-      "antenna.radiowaves.left.and.right",
-      "brain.head.profile",
-      "circle.fill",
-    ]
-    for name in symbolNames {
-      if let image = NSImage(
-        systemSymbolName: name,
-        accessibilityDescription: "Emotiv Acquisition"
-      ) {
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        let configured = image.withSymbolConfiguration(config) ?? image
-        configured.isTemplate = true
-        button.image = configured
-        break
-      }
-    }
+    applyStatusIcon(lastIconKey, to: button)
 
     button.toolTip = "Emotiv Acquisition"
     button.setAccessibilityTitle("Emotiv Acquisition")
@@ -163,6 +148,10 @@ class AppDelegate: FlutterAppDelegate {
       case "setStatus":
         self?.applyStatus(call.arguments as? [String: Any] ?? [:])
         result(nil)
+      case "setStatusIcon":
+        let key = (call.arguments as? [String: Any])?["iconKey"] as? String
+        self?.applyStatusIconKey(key)
+        result(nil)
       case "showWindow":
         self?.showMainWindow(notifyDart: false)
         result(nil)
@@ -190,6 +179,9 @@ class AppDelegate: FlutterAppDelegate {
   private func applyStatus(_ args: [String: Any]) {
     let label = args["label"] as? String ?? "Idle"
     statusItem?.button?.toolTip = "Emotiv Acquisition — \(label)"
+    if let iconKey = args["iconKey"] as? String {
+      applyStatusIconKey(iconKey)
+    }
     popoverController.apply(
       label: label,
       deviceName: args["deviceName"] as? String ?? "",
@@ -204,6 +196,88 @@ class AppDelegate: FlutterAppDelegate {
       canReconnect: args["canReconnect"] as? Bool ?? false,
       preferredName: args["preferredName"] as? String ?? ""
     )
+  }
+
+  private func applyStatusIconKey(_ key: String?) {
+    let resolved = key?.isEmpty == false ? key! : lastIconKey
+    lastIconKey = resolved
+    guard let button = statusItem?.button else { return }
+    applyStatusIcon(resolved, to: button)
+    button.sizeToFit()
+    statusItem?.length = max(button.fittingSize.width + 12, 44)
+  }
+
+  private func applyStatusIcon(_ key: String, to button: NSStatusBarButton) {
+    if let image = loadTrayStatusImage(key) {
+      image.isTemplate = false
+      button.image = image
+      return
+    }
+    // SF Symbol fallback when Flutter assets are not yet on disk.
+    let (symbol, color): (String, NSColor) = {
+      switch key {
+      case "recording":
+        return ("circle.fill", NSColor.systemRed)
+      case "recordingDim":
+        return ("circle", NSColor.systemRed.withAlphaComponent(0.45))
+      case "connected":
+        return ("triangle.fill", NSColor.systemGreen)
+      case "error":
+        return ("xmark", NSColor.systemRed)
+      default:
+        return ("triangle.fill", NSColor.systemYellow)
+      }
+    }()
+    if let image = NSImage(
+      systemSymbolName: symbol,
+      accessibilityDescription: "Emotiv Acquisition status"
+    ) {
+      let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+        .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+      let configured = image.withSymbolConfiguration(config) ?? image
+      configured.isTemplate = false
+      button.image = configured
+      return
+    }
+    button.image = nil
+  }
+
+  private func loadTrayStatusImage(_ key: String) -> NSImage? {
+    let fileName: String
+    switch key {
+    case "recording":
+      fileName = "tray_status_recording.png"
+    case "recordingDim":
+      fileName = "tray_status_recording_dim.png"
+    case "connected":
+      fileName = "tray_status_connected.png"
+    case "error":
+      fileName = "tray_status_error.png"
+    default:
+      fileName = "tray_status_no_headset.png"
+    }
+    let relative = "assets/\(fileName)"
+    for base in flutterAssetsBaseURLs() {
+      let url = base.appendingPathComponent(relative)
+      if let image = NSImage(contentsOf: url) {
+        image.size = NSSize(width: 18, height: 18)
+        return image
+      }
+    }
+    return nil
+  }
+
+  private func flutterAssetsBaseURLs() -> [URL] {
+    var urls: [URL] = []
+    let main = Bundle.main.bundleURL
+    urls.append(
+      main
+        .appendingPathComponent("Contents/Frameworks/App.framework/Resources/flutter_assets")
+    )
+    if let resourceURL = Bundle.main.resourceURL {
+      urls.append(resourceURL.appendingPathComponent("flutter_assets"))
+    }
+    return urls
   }
 
   @objc private func togglePopover(_ sender: Any?) {

@@ -41,6 +41,11 @@ class CsvSink {
   Timer? _flushTimer;
   StreamSubscription? _sub;
   bool _closed = true;
+  /// True while [IOSink.flush] futures are outstanding. Dart forbids
+  /// [IOSink.writeln]/[IOSink.add] until those complete.
+  bool _flushing = false;
+  bool _pendingDrain = false;
+  Future<void>? _flushOp;
 
   String? get sessionPath => _sessionDir?.path;
 
@@ -188,9 +193,9 @@ class CsvSink {
     _raw!.writeln('wall_ms,mono_us,kind,char_uuid,bytes');
 
     _flushTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      unawaited(flush());
+      if (!_closed) unawaited(flush());
     });
-    _sub = hub.csvAvailable.listen((_) => _drain());
+    _sub = hub.csvAvailable.listen((_) => _onCsvAvailable());
     return sessionDir.path;
   }
 
@@ -202,8 +207,19 @@ class CsvSink {
     await probe.delete();
   }
 
-  void _drain() {
+  void _onCsvAvailable() {
     if (_closed) return;
+    if (_flushing) {
+      _pendingDrain = true;
+      return;
+    }
+    _drain();
+  }
+
+  void _drain() {
+    // Allow a final drain after [_closed] during [stop]; skip only once sinks
+    // are torn down.
+    if (_eeg == null) return;
     for (final s in hub.takeCsvEeg()) {
       final wallMs = s.wallClock.millisecondsSinceEpoch;
       _eeg?.writeln(
@@ -227,11 +243,33 @@ class CsvSink {
   }
 
   Future<void> flush() async {
-    _drain();
-    await _eeg?.flush();
-    await _motion?.flush();
-    await _cq?.flush();
-    await _raw?.flush();
+    final inFlight = _flushOp;
+    if (inFlight != null) return inFlight;
+    final op = _runFlush();
+    _flushOp = op;
+    try {
+      await op;
+    } finally {
+      if (identical(_flushOp, op)) _flushOp = null;
+    }
+  }
+
+  Future<void> _runFlush() async {
+    if (_eeg == null) return;
+    _flushing = true;
+    try {
+      // Re-drain/flush if samples arrived while IOSink.flush was bound.
+      do {
+        _pendingDrain = false;
+        _drain();
+        await _eeg?.flush();
+        await _motion?.flush();
+        await _cq?.flush();
+        await _raw?.flush();
+      } while (_pendingDrain && _eeg != null);
+    } finally {
+      _flushing = false;
+    }
   }
 
   Future<void> stop() async {

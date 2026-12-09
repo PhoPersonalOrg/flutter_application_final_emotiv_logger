@@ -36,11 +36,23 @@ class BackgroundDisconnectNotifications {
       requestBadgePermission: false,
       requestSoundPermission: false,
     );
+    final linux = LinuxInitializationSettings(
+      defaultActionName: 'Open',
+      defaultIcon: AssetsLinuxIcon('assets/tray_icon.png'),
+    );
+    const windows = WindowsInitializationSettings(
+      appName: 'Emotiv Acquisition',
+      appUserModelId: 'PhoHale.EmotivAcquisition.Logger',
+      // Stable activation GUID for toast callbacks (do not regenerate).
+      guid: 'a7c3e91f-4b2d-4e8a-9f16-2d5c8b1a0e74',
+    );
     await _plugin.initialize(
-      settings: const InitializationSettings(
+      settings: InitializationSettings(
         android: android,
         iOS: darwin,
         macOS: darwin,
+        linux: linux,
+        windows: windows,
       ),
     );
     _initialized = true;
@@ -71,7 +83,7 @@ class BackgroundDisconnectNotifications {
     }
   }
 
-  /// Shows the disconnect alert (mobile only).
+  /// Shows the disconnect alert (mobile + desktop tray hosts).
   Future<void> showDisconnected() async {
     if (!_supportsPlatform) return;
     await ensureInitialized();
@@ -95,6 +107,8 @@ class BackgroundDisconnectNotifications {
         presentBadge: true,
         presentSound: true,
       ),
+      linux: LinuxNotificationDetails(),
+      windows: WindowsNotificationDetails(),
     );
     await _plugin.show(
       id: notificationId,
@@ -114,6 +128,10 @@ class BackgroundDisconnectNotifications {
 
   bool get _supportsPlatform {
     if (kIsWeb) return false;
-    return Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+    return Platform.isAndroid ||
+        Platform.isIOS ||
+        Platform.isMacOS ||
+        Platform.isWindows ||
+        Platform.isLinux;
   }
 }

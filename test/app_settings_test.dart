@@ -51,6 +51,51 @@ void main() {
     expect(loaded.xdfEnabled, isFalse);
   });
 
+  test('platformDefaultHostname prefers system hostname on desktop', () {
+    if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      expect(AppSettings.platformDefaultHostname, AppSettings.defaultHostname);
+      return;
+    }
+    final host = Platform.localHostname.trim();
+    if (host.isNotEmpty && host != 'localhost') {
+      expect(AppSettings.platformDefaultHostname, host);
+      expect(
+        AppSettings.platformDefaultHostname,
+        isNot(anyOf('Windows', 'Mac', 'Linux')),
+      );
+    } else {
+      expect(
+        AppSettings.platformDefaultHostname,
+        anyOf('Windows', 'Mac', 'Linux'),
+      );
+    }
+  });
+
+  test('load migrates legacy OS-label hostname to platform default', () async {
+    if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+      return;
+    }
+    final sentinel = Platform.isWindows
+        ? 'Windows'
+        : Platform.isMacOS
+            ? 'Mac'
+            : 'Linux';
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.hostname': sentinel,
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.hostname, AppSettings.platformDefaultHostname);
+    expect(AppSettings.isLegacyPlatformHostname(sentinel), isTrue);
+  });
+
+  test('load keeps custom hostname even if it resembles an OS name', () async {
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.hostname': 'LabHost',
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.hostname, 'LabHost');
+  });
+
   test('CsvSink writes spec-compliant session.json, eeg.csv, motion.csv, cq.csv, and raw.csv', () async {
     final tmpDir = await Directory.systemTemp.createTemp('csv_sink_spec_');
     addTearDown(() => tmpDir.delete(recursive: true));

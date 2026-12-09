@@ -18,7 +18,7 @@ void main() {
     }
   });
 
-  Future<Directory> _session({
+  Future<Directory> session({
     required String status,
     String folderName = 'session_2020-01-01T00-00-00.000',
     bool withPartialCsv = false,
@@ -74,7 +74,7 @@ void main() {
   }
 
   test('recovers crashed session: CSV tail + XDF footers + status', () async {
-    final dir = await _session(
+    final dir = await session(
       status: 'recording',
       withPartialCsv: true,
       withIncompleteXdf: true,
@@ -107,19 +107,19 @@ void main() {
   });
 
   test('skips complete sessions', () async {
-    final dir = await _session(status: 'complete');
+    final dir = await session(status: 'complete');
     final result = await SessionRecovery.recoverSession(dir.path);
     expect(result, isNull);
   });
 
   test('recoverAll finds interrupted folders under base override', () async {
-    await _session(
+    await session(
       status: 'recording',
       folderName: 'session_2020-01-01T00-00-00.000',
       withPartialCsv: true,
       withIncompleteXdf: true,
     );
-    await _session(
+    await session(
       status: 'complete',
       folderName: 'session_2020-01-02T00-00-00.000',
     );
