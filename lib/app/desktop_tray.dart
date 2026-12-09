@@ -41,17 +41,20 @@ enum TrayIconVisual {
   String get iconKey => name;
 
   String assetPath({required bool flashOn}) {
+    // tray_manager 0.5.x on Windows loads via LoadImage(IMAGE_ICON) — PNG
+    // registers a blank tray slot; ICO is required. Linux/macOS use PNG.
+    final ext = (!kIsWeb && Platform.isWindows) ? 'ico' : 'png';
     switch (this) {
       case TrayIconVisual.recording:
         return flashOn
-            ? 'assets/tray_status_recording.png'
-            : 'assets/tray_status_recording_dim.png';
+            ? 'assets/tray_status_recording.$ext'
+            : 'assets/tray_status_recording_dim.$ext';
       case TrayIconVisual.connected:
-        return 'assets/tray_status_connected.png';
+        return 'assets/tray_status_connected.$ext';
       case TrayIconVisual.noHeadset:
-        return 'assets/tray_status_no_headset.png';
+        return 'assets/tray_status_no_headset.$ext';
       case TrayIconVisual.error:
-        return 'assets/tray_status_error.png';
+        return 'assets/tray_status_error.$ext';
     }
   }
 
@@ -75,7 +78,11 @@ class DesktopTrayController with WindowListener, TrayListener {
   static const _channel = MethodChannel(_channelName);
 
   static const _trayIconPng = 'assets/tray_icon.png';
+  static const _trayIconIco = 'assets/tray_icon.ico';
   static const _flashPeriod = Duration(milliseconds: 500);
+
+  static String get _trayIconFallback =>
+      (!kIsWeb && Platform.isWindows) ? _trayIconIco : _trayIconPng;
 
   bool _initialized = false;
   AcquisitionSession? _session;
@@ -302,15 +309,16 @@ class DesktopTrayController with WindowListener, TrayListener {
       }
     }
 
+    final fallback = _trayIconFallback;
     try {
       await trySet(assetPath);
     } catch (e) {
       debugPrint('DesktopTray setIcon($assetPath) failed: $e');
-      if (assetPath != _trayIconPng) {
+      if (assetPath != fallback) {
         try {
-          await trySet(_trayIconPng);
+          await trySet(fallback);
         } catch (e2) {
-          debugPrint('DesktopTray setIcon($_trayIconPng) failed: $e2');
+          debugPrint('DesktopTray setIcon($fallback) failed: $e2');
         }
       }
     }

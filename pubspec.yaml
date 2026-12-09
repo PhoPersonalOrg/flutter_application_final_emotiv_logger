@@ -90,6 +90,11 @@ flutter:
     - assets/tray_status_connected.png
     - assets/tray_status_no_headset.png
     - assets/tray_status_error.png
+    - assets/tray_status_recording.ico
+    - assets/tray_status_recording_dim.ico
+    - assets/tray_status_connected.ico
+    - assets/tray_status_no_headset.ico
+    - assets/tray_status_error.ico
   uses-material-design: true
 
   # To add assets to your application, add an assets section, like this:

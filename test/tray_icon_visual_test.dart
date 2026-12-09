@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_emotiv_logger/app/desktop_tray.dart';
 import 'package:flutter_emotiv_logger/domain/acquisition_health.dart';
 import 'package:flutter_emotiv_logger/domain/acquisition_state.dart';
@@ -87,13 +89,18 @@ void main() {
     });
 
     test('asset paths and mac keys follow flash', () {
+      final ext = Platform.isWindows ? 'ico' : 'png';
       expect(
         TrayIconVisual.recording.assetPath(flashOn: true),
-        'assets/tray_status_recording.png',
+        'assets/tray_status_recording.$ext',
       );
       expect(
         TrayIconVisual.recording.assetPath(flashOn: false),
-        'assets/tray_status_recording_dim.png',
+        'assets/tray_status_recording_dim.$ext',
+      );
+      expect(
+        TrayIconVisual.noHeadset.assetPath(flashOn: true),
+        'assets/tray_status_no_headset.$ext',
       );
       expect(
         TrayIconVisual.recording.macIconKey(flashOn: false),
