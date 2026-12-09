@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
@@ -11,6 +12,9 @@ import '../acquisition/acquisition_session.dart';
 import '../acquisition/ble_fsm_policy.dart';
 import '../domain/acquisition_state.dart';
 
+/// Root navigator for dialogs shown from [DesktopTrayController] (no widget context).
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+
 /// True on macOS / Windows / Linux desktop tray hosts (not web/mobile).
 bool get isDesktopTrayPlatform =>
     !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
@@ -18,6 +22,8 @@ bool get isDesktopTrayPlatform =>
 /// Windows + Linux use `tray_manager`; macOS keeps the native MethodChannel.
 bool get usesPackageTray =>
     !kIsWeb && (Platform.isWindows || Platform.isLinux);
+
+enum _CloseAction { quit, minimizeToTray }
 
 /// Corner-overlay tray / taskbar glyph driven by [AcquisitionState].
 enum TrayIconVisual {
@@ -89,6 +95,7 @@ class DesktopTrayController with WindowListener, TrayListener {
   _TrayStatus _lastStatus = const _TrayStatus.empty();
   String? _lastMenuFingerprint;
   bool _contextMenuOpen = false;
+  bool _closePromptOpen = false;
   TrayIconVisual _currentVisual = TrayIconVisual.noHeadset;
   bool _flashOn = true;
   String? _lastAppliedIconPath;
@@ -422,7 +429,67 @@ class DesktopTrayController with WindowListener, TrayListener {
 
   @override
   void onWindowClose() {
-    unawaited(hideWindow());
+    unawaited(_promptCloseAction());
+  }
+
+  Future<void> _promptCloseAction() async {
+    if (_closePromptOpen) return;
+    _closePromptOpen = true;
+    try {
+      // Ensure the window is up so the dialog is visible after the close click.
+      if (!Platform.isMacOS) {
+        try {
+          await windowManager.setSkipTaskbar(false);
+          await windowManager.show();
+          await windowManager.focus();
+        } catch (_) {}
+      } else {
+        try {
+          await windowManager.show();
+          await windowManager.focus();
+        } catch (_) {}
+      }
+
+      final ctx = appNavigatorKey.currentContext;
+      if (ctx == null || !ctx.mounted) {
+        await hideWindow();
+        return;
+      }
+
+      final trayLabel = Platform.isMacOS ? 'menu bar' : 'system tray';
+      final choice = await showDialog<_CloseAction>(
+        context: ctx,
+        barrierDismissible: true,
+        builder: (dialogCtx) => AlertDialog(
+          title: const Text('Close Emotiv Acquisition'),
+          content: Text(
+            'Keep the app running in the $trayLabel, or quit completely?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx, _CloseAction.quit),
+              child: const Text('Quit'),
+            ),
+            FilledButton(
+              onPressed: () =>
+                  Navigator.pop(dialogCtx, _CloseAction.minimizeToTray),
+              child: const Text('Minimize to Tray'),
+            ),
+          ],
+        ),
+      );
+
+      switch (choice) {
+        case _CloseAction.quit:
+          await _quit();
+        case _CloseAction.minimizeToTray:
+          await hideWindow();
+        case null:
+          break;
+      }
+    } finally {
+      _closePromptOpen = false;
+    }
   }
 
   @override
