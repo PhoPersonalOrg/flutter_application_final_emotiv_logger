@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:xdf/xdf.dart';
 
+import '../app/save_directory_access.dart';
 import '../app/save_directory_policy.dart';
 import '../app/settings.dart';
 
@@ -56,7 +57,10 @@ class SessionRecovery {
     if (baseDirectoryOverride != null && baseDirectoryOverride.isNotEmpty) {
       bases.add(Directory(baseDirectoryOverride));
     } else {
-      final preferred = effectiveSaveDirectory(saveDirectory);
+      var preferred = effectiveSaveDirectory(saveDirectory);
+      if (preferred != null) {
+        preferred = await SaveDirectoryAccess.ensureAccess(preferred);
+      }
       if (preferred != null) {
         bases.add(Directory(preferred));
       }

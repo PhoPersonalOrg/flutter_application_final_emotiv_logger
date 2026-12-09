@@ -8,7 +8,11 @@
 PRODUCT_NAME = flutter_application_final_emotiv_logger
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.example.flutterApplicationFinalEmotivLogger
+// macOS 26 Control Center permanently blocks status-item hosting for bundle IDs
+// after LSUIElement/activation-policy thrash. Rotated again when
+// com.PhoHale.emotivAcquisitionLogger also stopped hosting (button window stuck
+// at origin / never menubar-placed).
+PRODUCT_BUNDLE_IDENTIFIER = com.PhoHale.EmotivAcqLogger
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2025 com.example. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2025 Pho Hale. All rights reserved.

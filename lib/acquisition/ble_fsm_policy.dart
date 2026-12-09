@@ -19,6 +19,9 @@ abstract final class BleFsmPolicy {
       state is! AcquisitionReconnecting &&
       state is! AcquisitionStopping;
 
+  /// Rotate CSV/XDF into a new session folder without dropping BLE.
+  static bool canSplit(AcquisitionState state) => state is AcquisitionStreaming;
+
   /// Link-lost recovery is only valid once Streaming (or an in-progress
   /// Reconnecting attempt) owns the session — never during prepare.
   static bool canHandleLinkLost(AcquisitionState state) =>

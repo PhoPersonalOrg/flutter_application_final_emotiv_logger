@@ -7,13 +7,19 @@
         {
             "name": "flutter_application_final_emotiv_logger",
             "request": "launch",
-            "type": "dart"
+            "type": "dart",
+            "toolArgs": [
+                "--dart-define-from-file=.env"
+            ]
         },
         {
             "name": "flutter_application_final_emotiv_logger (profile mode)",
             "request": "launch",
             "type": "dart",
-            "flutterMode": "profile"
+            "flutterMode": "profile",
+            "toolArgs": [
+                "--dart-define-from-file=.env"
+            ]
         },
         {
             "name": "flutter_application_final_emotiv_logger (release mode)",

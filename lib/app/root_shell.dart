@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
+import 'desktop_tray.dart';
 import 'home_page.dart';
 import 'providers.dart';
 import 'sessions_page.dart';
@@ -16,6 +18,20 @@ class RootShell extends ConsumerStatefulWidget {
 class _RootShellState extends ConsumerState<RootShell> {
   int _index = 0;
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (AcquisitionFeatureFlags.backgroundDisconnectAlert) {
+        ref.read(backgroundDisconnectAlertProvider);
+      }
+      if (isDesktopTrayPlatform) {
+        DesktopTrayController.instance
+            .attachSession(ref.read(acquisitionSessionProvider));
+      }
+    });
+  }
+
   void _select(int i) {
     setState(() => _index = i);
     if (i == 1) {
@@ -25,6 +41,16 @@ class _RootShellState extends ConsumerState<RootShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (AcquisitionFeatureFlags.backgroundDisconnectAlert) {
+      ref.watch(backgroundDisconnectAlertProvider);
+    }
+    if (isDesktopTrayPlatform) {
+      ref.listen(acquisitionStateProvider, (prev, next) {
+        next.whenData(
+          DesktopTrayController.instance.syncFromAcquisitionState,
+        );
+      });
+    }
     return Scaffold(
       body: IndexedStack(
         index: _index,

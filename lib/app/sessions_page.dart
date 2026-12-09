@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../sessions/background_transfer.dart';
+import '../sessions/dropbox_sync.dart';
 import '../sessions/server_bookmark.dart';
 import '../sessions/session_library.dart';
 import 'bookmarks_page.dart';
@@ -101,6 +102,8 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
             _BackgroundTransferBanner(state: transferState),
           Expanded(
             child: sessionsAsync.when(
+              skipLoadingOnReload: true,
+              skipLoadingOnRefresh: true,
               loading: () => const Center(child: CircularProgressIndicator()),
               error: (e, _) => Center(child: Text('Error: $e')),
               data: (sessions) {
@@ -138,6 +141,7 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
                       ].join(' · ');
 
                       return ListTile(
+                        key: ValueKey(s.path),
                         leading: _selectMode
                             ? Checkbox(
                                 value: selected,
@@ -397,18 +401,23 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('No transfer destinations'),
-        content: const Text(
-          'Connect Dropbox in Settings or add an SFTP/SMB bookmark.',
+        content: Text(
+          DropboxSync.isSupported
+              ? 'Connect Dropbox in Settings or add an SFTP/SMB bookmark.'
+              : 'Add an SFTP/SMB bookmark to transfer sessions. '
+                  'On macOS, recordings can also be saved directly into a '
+                  'Dropbox folder via Settings → Save directory.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Cancel'),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'settings'),
-            child: const Text('Settings'),
-          ),
+          if (DropboxSync.isSupported)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'settings'),
+              child: const Text('Settings'),
+            ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, 'bookmark'),
             child: const Text('Add bookmark'),

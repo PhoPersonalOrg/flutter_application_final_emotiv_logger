@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
+import '../app/save_directory_access.dart';
 import '../app/save_directory_policy.dart';
 import '../decode/crypto_codec.dart';
 import '../decode/device_identity.dart';
@@ -39,7 +41,15 @@ class CsvSink {
   IOSink? _raw;
   Timer? _flushTimer;
   StreamSubscription? _sub;
+  /// Bumped on each [startSession]/[stop] so a late GPS fill cannot patch an
+  /// old or closed session directory.
+  int _sessionEpoch = 0;
   bool _closed = true;
+  /// True while [IOSink.flush] futures are outstanding. Dart forbids
+  /// [IOSink.writeln]/[IOSink.add] until those complete.
+  bool _flushing = false;
+  bool _pendingDrain = false;
+  Future<void>? _flushOp;
 
   String? get sessionPath => _sessionDir?.path;
 
@@ -66,7 +76,11 @@ class CsvSink {
         );
 
     // iOS: ignore custom paths (File Provider / picker paths are not durable).
-    final preferred = effectiveSaveDirectory(saveDirectory);
+    // macOS: re-enter security-scoped access for the bookmarked folder.
+    var preferred = effectiveSaveDirectory(saveDirectory);
+    if (preferred != null) {
+      preferred = await SaveDirectoryAccess.ensureAccess(preferred);
+    }
 
     Object? customError;
     if (preferred != null) {
@@ -130,15 +144,17 @@ class CsvSink {
     final sessionDir = Directory('${base.path}/session_$stamp');
     await sessionDir.create(recursive: true);
 
-    final recorder = await resolveRecorderIdentity();
+    // Host/version only — never await GPS here. Location can present a
+    // permission sheet or hang on a fix and would pin UI on Preparing.
+    final recorder = await resolveRecorderHostIdentity();
     final meta = <String, Object?>{
       'deviceName': identity.deviceName,
       'device_id': recorder.deviceId,
       'app_version_name': recorder.appVersionName,
       'startedAt': startedAt.toIso8601String(),
       'recordingStatus': 'recording',
-      'gps': recorder.gps,
-      'gps_status': recorder.gpsStatus ?? 'unavailable',
+      'gps': null,
+      'gps_status': 'disabled',
       'btKeyHex': identity.btKeyHex,
       'disSerialHex': identity.disSerialHex,
       'serialSource': 'ble_hex',
@@ -163,6 +179,8 @@ class CsvSink {
       const JsonEncoder.withIndent('  ').convert(meta),
     );
 
+    _sessionEpoch++;
+    final epoch = _sessionEpoch;
     _sessionDir = sessionDir;
     _eeg = File('${sessionDir.path}/eeg.csv').openWrite();
     _eeg!.writeln(
@@ -183,10 +201,36 @@ class CsvSink {
     _raw!.writeln('wall_ms,mono_us,kind,char_uuid,bytes');
 
     _flushTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      unawaited(flush());
+      if (!_closed) unawaited(flush());
     });
-    _sub = hub.csvAvailable.listen((_) => _drain());
+    _sub = hub.csvAvailable.listen((_) => _onCsvAvailable());
+    // GPS capture is feature-flagged off (was hanging iOS prepare / permissions).
+    if (AcquisitionFeatureFlags.gps) {
+      unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
+    }
     return sessionDir.path;
+  }
+
+  /// Patches [session.json] after Streaming is already up.
+  Future<void> _fillGpsInBackground({
+    required int epoch,
+    required Directory sessionDir,
+  }) async {
+    final gps = await tryCaptureGps();
+    if (_closed || epoch != _sessionEpoch) return;
+    final metaFile = File('${sessionDir.path}/session.json');
+    if (!await metaFile.exists()) return;
+    try {
+      final raw = jsonDecode(await metaFile.readAsString());
+      if (raw is! Map) return;
+      if (_closed || epoch != _sessionEpoch) return;
+      final meta = Map<String, dynamic>.from(raw);
+      meta['gps'] = gps.gps;
+      meta['gps_status'] = gps.status;
+      await metaFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(meta),
+      );
+    } catch (_) {}
   }
 
   Future<void> _probeWritable(Directory directory) async {
@@ -197,8 +241,19 @@ class CsvSink {
     await probe.delete();
   }
 
-  void _drain() {
+  void _onCsvAvailable() {
     if (_closed) return;
+    if (_flushing) {
+      _pendingDrain = true;
+      return;
+    }
+    _drain();
+  }
+
+  void _drain() {
+    // Allow a final drain after [_closed] during [stop]; skip only once sinks
+    // are torn down.
+    if (_eeg == null) return;
     for (final s in hub.takeCsvEeg()) {
       final wallMs = s.wallClock.millisecondsSinceEpoch;
       _eeg?.writeln(
@@ -222,16 +277,39 @@ class CsvSink {
   }
 
   Future<void> flush() async {
-    _drain();
-    await _eeg?.flush();
-    await _motion?.flush();
-    await _cq?.flush();
-    await _raw?.flush();
+    final inFlight = _flushOp;
+    if (inFlight != null) return inFlight;
+    final op = _runFlush();
+    _flushOp = op;
+    try {
+      await op;
+    } finally {
+      if (identical(_flushOp, op)) _flushOp = null;
+    }
+  }
+
+  Future<void> _runFlush() async {
+    if (_eeg == null) return;
+    _flushing = true;
+    try {
+      // Re-drain/flush if samples arrived while IOSink.flush was bound.
+      do {
+        _pendingDrain = false;
+        _drain();
+        await _eeg?.flush();
+        await _motion?.flush();
+        await _cq?.flush();
+        await _raw?.flush();
+      } while (_pendingDrain && _eeg != null);
+    } finally {
+      _flushing = false;
+    }
   }
 
   Future<void> stop() async {
     if (_closed && _eeg == null) return;
     _closed = true;
+    _sessionEpoch++;
     _flushTimer?.cancel();
     _flushTimer = null;
     await _sub?.cancel();

@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../decode/crypto_codec.dart';
 import '../directory_helper.dart';
 import '../sessions/dropbox_config.dart';
+import '../sessions/dropbox_sync.dart';
 import 'providers.dart';
+import 'save_directory_access.dart';
 import 'settings.dart';
 
 class SettingsPage extends ConsumerStatefulWidget {
@@ -33,7 +35,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _host = TextEditingController(text: _draft.networkHost);
     _port = TextEditingController(text: '${_draft.networkPort}');
     _dropboxRoot = TextEditingController(text: _draft.dropboxRemoteRoot);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshDropboxStatus());
+    if (DropboxSync.isSupported) {
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _refreshDropboxStatus());
+    }
   }
 
   @override
@@ -66,6 +71,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     if (path != null) {
       setState(() => _draft = _draft.copyWith(saveDirectory: path));
     }
+  }
+
+  Future<void> _clearSaveDirectory() async {
+    if (Platform.isMacOS) {
+      await SaveDirectoryAccess.clearBookmark();
+    }
+    setState(() => _draft = _draft.copyWith(clearSaveDirectory: true));
   }
 
   Future<void> _connectDropbox() async {
@@ -110,7 +122,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ? AppSettings.defaultDropboxRemoteRoot
         : _dropboxRoot.text.trim();
     final hostname = _hostname.text.trim().isEmpty
-        ? AppSettings.defaultHostname
+        ? AppSettings.platformDefaultHostname
         : _hostname.text.trim();
     final next = _draft.copyWith(
       hostname: hostname,
@@ -152,12 +164,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     IconButton(
                       tooltip: 'Use app documents',
                       icon: const Icon(Icons.clear),
-                      onPressed: () {
-                        setState(
-                          () => _draft =
-                              _draft.copyWith(clearSaveDirectory: true),
-                        );
-                      },
+                      onPressed: _clearSaveDirectory,
                     ),
                   IconButton(
                     tooltip: 'Pick folder',
@@ -174,9 +181,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ? 'Recordings always go to app documents on iOS so they stay '
                       'writable across launches. Open them in the Files app or '
                       'transfer from the Sessions tab.'
-                  : 'App documents is the reliable default. Custom folders often '
-                      'lose permission after relaunch; acquisition will fall '
-                      'back automatically if a custom path is denied.',
+                  : Platform.isMacOS
+                      ? 'Pick any folder for recordings (including a Dropbox '
+                          'folder). Access is kept across relaunches via a '
+                          'security-scoped bookmark. Acquisition falls back to '
+                          'app documents if the folder becomes unavailable.'
+                      : 'App documents is the reliable default. Custom folders often '
+                          'lose permission after relaunch; acquisition will fall '
+                          'back automatically if a custom path is denied.',
               style: const TextStyle(fontSize: 12, color: Colors.black54),
             ),
           ),
@@ -207,9 +219,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
           TextField(
             controller: _hostname,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Hostname',
-              hintText: AppSettings.defaultHostname,
+              hintText: AppSettings.platformDefaultHostname,
               helperText: 'Shown as the LSL stream source host on the LAN',
             ),
             enabled: _draft.lslEnabled,
@@ -223,60 +235,62 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             onChanged: (v) =>
                 setState(() => _draft = _draft.copyWith(xdfEnabled: v)),
           ),
-          const Divider(),
-          const ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text('Dropbox'),
-            subtitle: Text('Live App Folder sync while recording'),
-          ),
-          if (_dropboxStatus != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                _dropboxStatus!,
-                style: TextStyle(
-                  color: linked ? Colors.green.shade800 : Colors.black54,
-                  fontSize: 13,
+          if (DropboxSync.isSupported) ...[
+            const Divider(),
+            const ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Dropbox'),
+              subtitle: Text('Live App Folder sync while recording'),
+            ),
+            if (_dropboxStatus != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  _dropboxStatus!,
+                  style: TextStyle(
+                    color: linked ? Colors.green.shade800 : Colors.black54,
+                    fontSize: 13,
+                  ),
                 ),
               ),
+            Row(
+              children: [
+                FilledButton.tonal(
+                  onPressed: _dropboxBusy || !DropboxConfig.isConfigured
+                      ? null
+                      : (linked ? _disconnectDropbox : _connectDropbox),
+                  child: _dropboxBusy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Text(linked ? 'Disconnect' : 'Connect Dropbox'),
+                ),
+              ],
             ),
-          Row(
-            children: [
-              FilledButton.tonal(
-                onPressed: _dropboxBusy || !DropboxConfig.isConfigured
-                    ? null
-                    : (linked ? _disconnectDropbox : _connectDropbox),
-                child: _dropboxBusy
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Text(linked ? 'Disconnect' : 'Connect Dropbox'),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Live sync while recording'),
+              subtitle: const Text(
+                'Appends CSVs during capture; commits on Stop',
               ),
-            ],
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Live sync while recording'),
-            subtitle: const Text(
-              'Appends CSVs during capture; commits on Stop',
+              value: _draft.dropboxLiveSync,
+              onChanged: linked
+                  ? (v) => setState(
+                        () => _draft = _draft.copyWith(dropboxLiveSync: v),
+                      )
+                  : null,
             ),
-            value: _draft.dropboxLiveSync,
-            onChanged: linked
-                ? (v) => setState(
-                      () => _draft = _draft.copyWith(dropboxLiveSync: v),
-                    )
-                : null,
-          ),
-          TextField(
-            controller: _dropboxRoot,
-            enabled: linked,
-            decoration: const InputDecoration(
-              labelText: 'Dropbox folder (under App Folder)',
-              hintText: 'EmotivSessions',
+            TextField(
+              controller: _dropboxRoot,
+              enabled: linked,
+              decoration: const InputDecoration(
+                labelText: 'Dropbox folder (under App Folder)',
+                hintText: 'EmotivSessions',
+              ),
             ),
-          ),
+          ],
           const Divider(),
           SwitchListTile(
             title: const Text('Network stream (best-effort)'),

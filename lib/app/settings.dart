@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../decode/crypto_codec.dart';
+import 'save_directory_access.dart';
 import 'save_directory_policy.dart';
 
 enum NetworkProtocol { udp, tcp }
@@ -22,8 +23,8 @@ extension NetworkProtocolX on NetworkProtocol {
 class AppSettings {
   const AppSettings({
     this.saveDirectory,
-    this.lslEnabled = true,
-    this.xdfEnabled = true,
+    this.lslEnabled = false,
+    this.xdfEnabled = false,
     this.hostname = defaultHostname,
     this.headbandPosition = HeadbandPosition.top,
     this.useNetworkStream = false,
@@ -32,7 +33,7 @@ class AppSettings {
     this.networkProtocol = NetworkProtocol.udp,
     this.preferredDeviceId,
     this.preferredDeviceName,
-    this.dropboxLiveSync = true,
+    this.dropboxLiveSync = false,
     this.dropboxRemoteRoot = defaultDropboxRemoteRoot,
   });
 
@@ -63,7 +64,41 @@ class AppSettings {
   /// Folder under the Dropbox App Folder (e.g. `EmotivSessions`).
   final String dropboxRemoteRoot;
 
+  /// Mobile default kept for const [AppSettings] / tests.
   static const String defaultHostname = 'iPhone';
+
+  /// Legacy OS-label defaults persisted before real hostname resolution.
+  static const String _legacyMacHostname = 'Mac';
+  static const String _legacyWindowsHostname = 'Windows';
+  static const String _legacyLinuxHostname = 'Linux';
+
+  /// Platform-aware LSL hostname used when prefs have no stored value.
+  ///
+  /// On desktop, prefers [Platform.localHostname]; falls back to the old
+  /// OS labels if lookup fails. Mobile keeps [defaultHostname].
+  static String get platformDefaultHostname {
+    if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
+      try {
+        final host = Platform.localHostname.trim();
+        if (host.isNotEmpty && host != 'localhost') return host;
+      } catch (_) {}
+      if (Platform.isMacOS) return _legacyMacHostname;
+      if (Platform.isWindows) return _legacyWindowsHostname;
+      return _legacyLinuxHostname;
+    }
+    return defaultHostname;
+  }
+
+  /// True when [raw] is the pre-hostname-migration OS label for this platform.
+  static bool isLegacyPlatformHostname(String? raw) {
+    final value = raw?.trim() ?? '';
+    if (value.isEmpty) return false;
+    if (Platform.isMacOS) return value == _legacyMacHostname;
+    if (Platform.isWindows) return value == _legacyWindowsHostname;
+    if (Platform.isLinux) return value == _legacyLinuxHostname;
+    return false;
+  }
+
   static const String defaultHost = 'apogee.tailc8d2c6.ts.net';
   static const int defaultPort = 9878;
   static const String defaultDropboxRemoteRoot = 'EmotivSessions';
@@ -126,15 +161,15 @@ class AppSettingsRepository {
   static const _dropboxAutoUploadKey = '${_prefix}dropboxAutoUpload';
   static const _dropboxRemoteRootKey = '${_prefix}dropboxRemoteRoot';
 
-  /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else true.
+  /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else off.
   static bool resolveDropboxLiveSync(SharedPreferences prefs) {
     if (prefs.containsKey(_dropboxLiveSyncKey)) {
-      return prefs.getBool(_dropboxLiveSyncKey) ?? true;
+      return prefs.getBool(_dropboxLiveSyncKey) ?? false;
     }
     if (prefs.containsKey(_dropboxAutoUploadKey)) {
-      return prefs.getBool(_dropboxAutoUploadKey) ?? true;
+      return prefs.getBool(_dropboxAutoUploadKey) ?? false;
     }
-    return true;
+    return false;
   }
 
   Future<AppSettings> load() async {
@@ -144,13 +179,20 @@ class AppSettingsRepository {
       await prefs.remove(_saveDirectoryKey);
       saveDirectory = null;
     }
+    saveDirectory = effectiveSaveDirectory(saveDirectory);
+    if (Platform.isMacOS && saveDirectory != null) {
+      saveDirectory = await SaveDirectoryAccess.ensureAccess(saveDirectory);
+    }
     final hostnameRaw = prefs.getString(_hostnameKey)?.trim();
+    final usePlatformDefault = hostnameRaw == null ||
+        hostnameRaw.isEmpty ||
+        AppSettings.isLegacyPlatformHostname(hostnameRaw);
     return AppSettings(
-      saveDirectory: effectiveSaveDirectory(saveDirectory),
-      lslEnabled: prefs.getBool(_lslEnabledKey) ?? true,
-      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? true,
-      hostname: (hostnameRaw == null || hostnameRaw.isEmpty)
-          ? AppSettings.defaultHostname
+      saveDirectory: saveDirectory,
+      lslEnabled: prefs.getBool(_lslEnabledKey) ?? false,
+      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? false,
+      hostname: usePlatformDefault
+          ? AppSettings.platformDefaultHostname
           : hostnameRaw,
       headbandPosition: HeadbandPositionX.fromStorage(
         prefs.getString(_headbandPositionKey),
@@ -176,13 +218,16 @@ class AppSettingsRepository {
       await prefs.setString(_saveDirectoryKey, saveDirectory);
     } else {
       await prefs.remove(_saveDirectoryKey);
+      if (Platform.isMacOS) {
+        await SaveDirectoryAccess.clearBookmark();
+      }
     }
     await prefs.setBool(_lslEnabledKey, settings.lslEnabled);
     await prefs.setBool(_xdfEnabledKey, settings.xdfEnabled);
     await prefs.setString(
       _hostnameKey,
       settings.hostname.trim().isEmpty
-          ? AppSettings.defaultHostname
+          ? AppSettings.platformDefaultHostname
           : settings.hostname.trim(),
     );
     await prefs.setString(
