@@ -84,11 +84,12 @@ class AppDelegate: FlutterAppDelegate {
       return
     }
 
+    // Always keep a readable title — this is the minimize-to-tray affordance.
     button.title = "EEG"
     button.imagePosition = .imageLeading
     applyStatusIcon(lastIconKey, to: button)
 
-    button.toolTip = "Emotiv Acquisition"
+    button.toolTip = "Emotiv Acquisition — click for status / Open Window"
     button.setAccessibilityTitle("Emotiv Acquisition")
     button.setAccessibilityLabel("Emotiv Acquisition EEG")
     button.target = self
@@ -97,7 +98,8 @@ class AppDelegate: FlutterAppDelegate {
     button.appearsDisabled = false
 
     button.sizeToFit()
-    item.length = max(button.fittingSize.width + 12, 44)
+    // Keep enough room for the "EEG" title even if the glyph fails.
+    item.length = max(button.fittingSize.width + 16, 52)
     item.isVisible = true
     statusItem = item
 
@@ -256,41 +258,41 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   private func applyStatusIcon(_ key: String, to button: NSStatusBarButton) {
-    if let image = loadTrayStatusImage(key) {
-      image.isTemplate = false
-      button.image = image
-      return
-    }
-    // SF Symbol fallback when Flutter assets are not yet on disk.
-    let (symbol, color): (String, NSColor) = {
+    // Menu-bar icons must be templates (monochrome, alpha) or they vanish on
+    // light/dark wallpapers. Keep the "EEG" title as the primary label.
+    button.title = "EEG"
+
+    let symbol: String = {
       switch key {
-      case "recording":
-        return ("circle.fill", NSColor.systemRed)
-      case "recordingDim":
-        return ("circle", NSColor.systemRed.withAlphaComponent(0.45))
+      case "recording", "recordingDim":
+        return "circle.fill"
       case "connected":
-        return ("triangle.fill", NSColor.systemGreen)
+        return "waveform.path.ecg"
       case "error":
-        return ("xmark", NSColor.systemRed)
+        return "exclamationmark.triangle.fill"
       default:
-        return ("triangle.fill", NSColor.systemYellow)
+        return "brain.head.profile"
       }
     }()
     if let image = NSImage(
       systemSymbolName: symbol,
       accessibilityDescription: "Emotiv Acquisition status"
     ) {
-      let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .bold)
-        .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+      let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
       let configured = image.withSymbolConfiguration(config) ?? image
-      configured.isTemplate = false
+      configured.isTemplate = true
+      configured.size = NSSize(width: 18, height: 18)
       button.image = configured
+      return
+    }
+    if let image = loadTrayStatusImageAsTemplate(key) {
+      button.image = image
       return
     }
     button.image = nil
   }
 
-  private func loadTrayStatusImage(_ key: String) -> NSImage? {
+  private func loadTrayStatusImageAsTemplate(_ key: String) -> NSImage? {
     let fileName: String
     switch key {
     case "recording":
@@ -309,6 +311,7 @@ class AppDelegate: FlutterAppDelegate {
       let url = base.appendingPathComponent(relative)
       if let image = NSImage(contentsOf: url) {
         image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
         return image
       }
     }
