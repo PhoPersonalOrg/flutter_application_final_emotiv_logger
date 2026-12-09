@@ -60,64 +60,65 @@ class EegStackedLanePlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget plot = RepaintBoundary(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          CustomPaint(
-            painter: _EegStackedLanePainter(
-              snapshot: snapshot,
-              channelNames: channelNames,
-            ),
-          ),
-          if (!snapshot.hasSamples)
-            Center(
-              child: Text(
-                streaming
-                    ? 'Waiting for EEG packets…'
-                    : 'Idle — connect headset to stream raw EEG',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.white70,
-                    ),
-              ),
-            ),
-          if (snapshot.isScrubbing)
-            const Positioned(
-              right: 8,
-              top: 6,
-              child: _ScrubbingBadge(),
-            ),
-        ],
-      ),
-    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final plotWidth =
+            (width - labelGutterWidth - rightPad).clamp(1.0, width);
 
-    if (scrubEnabled && onPanPixels != null) {
-      plot = LayoutBuilder(
-        builder: (context, constraints) {
-          final plotWidth =
-              (constraints.maxWidth - labelGutterWidth - rightPad)
-                  .clamp(1.0, constraints.maxWidth);
-          return GestureDetector(
+        Widget body = RepaintBoundary(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                painter: _EegStackedLanePainter(
+                  snapshot: snapshot,
+                  channelNames: channelNames,
+                ),
+              ),
+              if (!snapshot.hasSamples)
+                Center(
+                  child: Text(
+                    streaming
+                        ? 'Waiting for EEG packets…'
+                        : 'Idle — connect headset to stream raw EEG',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.white70,
+                        ),
+                  ),
+                ),
+              if (snapshot.isScrubbing)
+                const Positioned(
+                  right: 8,
+                  top: 6,
+                  child: _ScrubbingBadge(),
+                ),
+            ],
+          ),
+        );
+
+        if (scrubEnabled && onPanPixels != null) {
+          body = GestureDetector(
             behavior: HitTestBehavior.opaque,
             onHorizontalDragUpdate: (details) {
               onPanPixels!(details.delta.dx, plotWidth);
             },
-            child: plot,
+            child: body,
           );
-        },
-      );
-    }
+        }
 
-    return SizedBox(
-      height: height,
-      width: double.infinity,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: ColoredBox(
-          color: const Color(0xFF14181F),
-          child: plot,
-        ),
-      ),
+        return SizedBox(
+          height: height,
+          width: width,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: ColoredBox(
+              color: const Color(0xFF14181F),
+              child: body,
+            ),
+          ),
+        );
+      },
     );
   }
 }
