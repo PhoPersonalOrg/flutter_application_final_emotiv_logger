@@ -325,7 +325,7 @@ class SessionListNotifier extends AsyncNotifier<List<SessionRecord>> {
     // streaming health tick (~128 Hz packet counters).
     final activePath = ref.watch(
       acquisitionStateProvider.select(
-        (async) => async.valueOrNull?.activeCsvSessionPath,
+        (async) => async.value?.activeCsvSessionPath,
       ),
     );
     return SessionLibrary.listSessions(
