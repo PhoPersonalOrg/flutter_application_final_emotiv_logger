@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
 import '../decode/crypto_codec.dart';
 import '../directory_helper.dart';
 import '../sessions/dropbox_config.dart';
@@ -212,10 +213,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           const SizedBox(height: 8),
           SwitchListTile(
             title: const Text('LSL outlet'),
-            subtitle: const Text('First-class sink; degrades if native lib fails'),
-            value: _draft.lslEnabled,
-            onChanged: (v) =>
-                setState(() => _draft = _draft.copyWith(lslEnabled: v)),
+            subtitle: Text(
+              AcquisitionFeatureFlags.lsl
+                  ? 'First-class sink; degrades if native lib fails'
+                  : 'Temporarily unavailable',
+            ),
+            value: AcquisitionFeatureFlags.lsl && _draft.lslEnabled,
+            onChanged: AcquisitionFeatureFlags.lsl
+                ? (v) =>
+                    setState(() => _draft = _draft.copyWith(lslEnabled: v))
+                : null,
           ),
           TextField(
             controller: _hostname,
@@ -224,16 +231,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               hintText: AppSettings.platformDefaultHostname,
               helperText: 'Shown as the LSL stream source host on the LAN',
             ),
-            enabled: _draft.lslEnabled,
+            enabled: AcquisitionFeatureFlags.lsl && _draft.lslEnabled,
           ),
           SwitchListTile(
             title: const Text('XDF recording'),
-            subtitle: const Text(
-              'Write LabRecorder-compatible recording.xdf in the session folder',
+            subtitle: Text(
+              AcquisitionFeatureFlags.xdf
+                  ? 'Write LabRecorder-compatible recording.xdf in the session folder'
+                  : 'Temporarily unavailable',
             ),
-            value: _draft.xdfEnabled,
-            onChanged: (v) =>
-                setState(() => _draft = _draft.copyWith(xdfEnabled: v)),
+            value: AcquisitionFeatureFlags.xdf && _draft.xdfEnabled,
+            onChanged: AcquisitionFeatureFlags.xdf
+                ? (v) =>
+                    setState(() => _draft = _draft.copyWith(xdfEnabled: v))
+                : null,
           ),
           if (DropboxSync.isSupported) ...[
             const Divider(),
@@ -272,11 +283,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Live sync while recording'),
-              subtitle: const Text(
-                'Appends CSVs during capture; commits on Stop',
+              subtitle: Text(
+                AcquisitionFeatureFlags.liveSync
+                    ? 'Appends CSVs during capture; commits on Stop'
+                    : 'Temporarily unavailable',
               ),
-              value: _draft.dropboxLiveSync,
-              onChanged: linked
+              value: AcquisitionFeatureFlags.liveSync &&
+                  linked &&
+                  _draft.dropboxLiveSync,
+              onChanged: AcquisitionFeatureFlags.liveSync && linked
                   ? (v) => setState(
                         () => _draft = _draft.copyWith(dropboxLiveSync: v),
                       )

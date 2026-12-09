@@ -157,6 +157,9 @@ class _EegStackedLanePainter extends CustomPainter {
 
   static const double _verticalPad = 4.0;
   static const double _laneInnerMarginFrac = 0.12;
+  static const double _axisLabelHeight = 14.0;
+  static const double _minorTickSeconds = 5.0;
+  static const double _majorTickSeconds = 10.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -167,11 +170,16 @@ class _EegStackedLanePainter extends CustomPainter {
       return;
     }
 
-    final usableHeight = (size.height - 2 * _verticalPad).clamp(1.0, size.height);
+    final scrubbing = snapshot.isScrubbing && snapshot.sampleCount > 0;
+    final axisReserve = scrubbing ? _axisLabelHeight : 0.0;
+    final usableHeight =
+        (size.height - 2 * _verticalPad - axisReserve).clamp(1.0, size.height);
     final laneHeight = usableHeight / laneCount;
     final plotLeft = EegStackedLanePlot.labelGutterWidth;
     final plotRight = size.width - EegStackedLanePlot.rightPad;
     final plotWidth = plotRight - plotLeft;
+    final plotTop = _verticalPad;
+    final plotBottom = _verticalPad + usableHeight;
 
     // Subtle gutter separator + horizontal lane guides.
     final gridPaint = Paint()
@@ -182,6 +190,16 @@ class _EegStackedLanePainter extends CustomPainter {
       Offset(plotLeft, size.height),
       gridPaint,
     );
+
+    if (scrubbing) {
+      _drawTimeGrid(
+        canvas: canvas,
+        plotLeft: plotLeft,
+        plotWidth: plotWidth,
+        plotTop: plotTop,
+        plotBottom: plotBottom,
+      );
+    }
 
     final textPainter = TextPainter(
       textDirection: TextDirection.ltr,
@@ -237,6 +255,75 @@ class _EegStackedLanePainter extends CustomPainter {
         laneHeight: laneHeight,
         color: color,
       );
+    }
+  }
+
+  /// Vertical bars at absolute times relative to now (`t = 0` at newest).
+  void _drawTimeGrid({
+    required Canvas canvas,
+    required double plotLeft,
+    required double plotWidth,
+    required double plotTop,
+    required double plotBottom,
+  }) {
+    final fs = EegSample.nominalRateHz;
+    final lag = snapshot.lagSamples;
+    final n = snapshot.sampleCount;
+    final tStart = -(lag + n) / fs;
+    final tEnd = -lag / fs;
+    final duration = tEnd - tStart;
+    if (duration <= 1e-9 || plotWidth <= 0) return;
+
+    final minorPaint = Paint()
+      ..color = const Color(0x28FFFFFF)
+      ..strokeWidth = 0.7;
+    final majorPaint = Paint()
+      ..color = const Color(0x55FFFFFF)
+      ..strokeWidth = 1.15;
+
+    final labelPainter = TextPainter(
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    );
+
+    // First minor tick at or after tStart on the 5 s lattice.
+    var t = (tStart / _minorTickSeconds).ceil() * _minorTickSeconds;
+    // Avoid skipping a tick that lands exactly on tStart due to float noise.
+    if (t > tStart + 1e-9 && t - _minorTickSeconds >= tStart - 1e-9) {
+      t -= _minorTickSeconds;
+    }
+
+    for (; t <= tEnd + 1e-9; t += _minorTickSeconds) {
+      if (t < tStart - 1e-9) continue;
+      final x = plotLeft + plotWidth * ((t - tStart) / duration);
+      final stepIndex = (t / _minorTickSeconds).round();
+      final isMajor = stepIndex %
+              (_majorTickSeconds / _minorTickSeconds).round() ==
+          0;
+
+      canvas.drawLine(
+        Offset(x, plotTop),
+        Offset(x, plotBottom),
+        isMajor ? majorPaint : minorPaint,
+      );
+
+      if (!isMajor) continue;
+
+      final secs = (-t).round();
+      final label = secs <= 0 ? '0s' : '-${secs}s';
+      labelPainter.text = TextSpan(
+        text: label,
+        style: const TextStyle(
+          color: Color(0x99FFFFFF),
+          fontSize: 9,
+          fontWeight: FontWeight.w500,
+          height: 1.0,
+        ),
+      );
+      labelPainter.layout();
+      final labelX =
+          (x - labelPainter.width * 0.5).clamp(plotLeft, plotLeft + plotWidth);
+      labelPainter.paint(canvas, Offset(labelX, plotBottom + 1));
     }
   }
 

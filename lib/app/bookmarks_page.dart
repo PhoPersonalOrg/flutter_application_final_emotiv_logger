@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
 import '../sessions/server_bookmark.dart';
 import '../sessions/session_transfer.dart';
 import '../sessions/smb_discovery.dart';
@@ -494,11 +495,15 @@ class _BookmarkEditorPageState extends ConsumerState<BookmarkEditorPage> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('Live sync while recording'),
-              subtitle: const Text(
-                'Requires remembered password; streams CSVs in background during capture',
+              subtitle: Text(
+                AcquisitionFeatureFlags.liveSync
+                    ? 'Requires remembered password; streams CSVs in background during capture'
+                    : 'Temporarily unavailable',
               ),
-              value: _rememberPassword && _liveSync,
-              onChanged: _rememberPassword
+              value: AcquisitionFeatureFlags.liveSync &&
+                  _rememberPassword &&
+                  _liveSync,
+              onChanged: AcquisitionFeatureFlags.liveSync && _rememberPassword
                   ? (v) => setState(() => _liveSync = v)
                   : null,
             ),

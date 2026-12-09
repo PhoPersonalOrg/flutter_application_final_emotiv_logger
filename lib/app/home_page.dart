@@ -505,6 +505,14 @@ class _SignalPreviewCard extends StatelessWidget {
                   ),
                 ),
                 if (plotUi.showLiveButton) ...[
+                  Text(
+                    plotUi.windowStartOffsetLabel,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: Colors.grey.shade600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                  ),
+                  const SizedBox(width: 2),
                   TextButton.icon(
                     onPressed: onSyncToLive,
                     icon: const Icon(Icons.skip_next, size: 18),
