@@ -11,8 +11,12 @@ SOURCE_PATH = ROOT / "EXTERNAL" / "icons" / "app-icon-black-headset.png"
 OUT_DIR = ROOT / "assets"
 WIN_APP_ICON = ROOT / "windows" / "runner" / "resources" / "app_icon.ico"
 SIZE = 32
-TRAY_ICO_SIZES = [(16, 16), (32, 32)]
-APP_ICO_SIZES = [(16, 16), (32, 32), (48, 48), (256, 256)]
+# Status overlays are composited at 32px; keep small ICO embeds for those.
+STATUS_ICO_SIZES = [(32, 32), (16, 16)]
+# Base tray + runner icons: include 48x48 (historical default) plus common shell sizes.
+# Largest size first so viewers / System.Drawing.Icon default to that frame.
+TRAY_ICO_SIZES = [(48, 48), (32, 32), (16, 16)]
+APP_ICO_SIZES = [(256, 256), (48, 48), (32, 32), (16, 16)]
 
 
 def plate(d: ImageDraw.ImageDraw, alpha: int = 180) -> None:
@@ -51,10 +55,22 @@ def draw_error(d: ImageDraw.ImageDraw, alpha: int) -> None:
 
 
 def save_ico(img: Image.Image, path: Path, sizes: list[tuple[int, int]]) -> None:
+    """Write a multi-resolution ICO; primary frame is the largest requested size."""
     rgba = img.convert("RGBA")
     path.parent.mkdir(parents=True, exist_ok=True)
-    rgba.save(path, format="ICO", sizes=sizes)
-    print(f"wrote {path} sizes={sizes}")
+    # Explicit per-size rasters — more reliable than letting Pillow subsample once.
+    frames = [
+        rgba.resize(size, Image.Resampling.LANCZOS) for size in sizes
+    ]
+    primary = frames[0]
+    extras = frames[1:]
+    primary.save(
+        path,
+        format="ICO",
+        sizes=sizes,
+        append_images=extras,
+    )
+    print(f"wrote {path} sizes={sizes} primary={primary.size}")
 
 
 def load_source() -> Image.Image:
@@ -82,7 +98,7 @@ def make_badge(base: Image.Image, draw_fn, stem: str, alpha: int = 255) -> None:
     png_path = OUT_DIR / f"{stem}.png"
     out.save(png_path, "PNG")
     print(f"wrote {png_path} {out.size}")
-    save_ico(out, OUT_DIR / f"{stem}.ico", TRAY_ICO_SIZES)
+    save_ico(out, OUT_DIR / f"{stem}.ico", STATUS_ICO_SIZES)
 
 
 def main() -> None:
