@@ -65,6 +65,19 @@ class _FakeIncrementalChannel implements LiveSyncChannel {
       String.fromCharCodes(remoteFiles[name]?.toBytes() ?? const []);
 }
 
+/// Polls until [condition] is true so timer/tick races do not flake the suite.
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 2),
+  Duration step = const Duration(milliseconds: 10),
+}) async {
+  final end = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(end)) {
+    if (condition()) return;
+    await Future<void>.delayed(step);
+  }
+}
+
 void main() {
   test('readFileSlice returns only new bytes', () async {
     final dir = await Directory.systemTemp.createTemp('live_sync_slice_');
@@ -213,12 +226,21 @@ void main() {
         sessionPath: dir.path,
         settings: const AppSettings(dropboxLiveSync: true),
       );
-      // Let initial tick settle.
-      await Future<void>.delayed(const Duration(milliseconds: 40));
-
       // Both SFTP and SMB bookmarks plus Dropbox were registered.
+      await _waitUntil(
+        () =>
+            createdChannels.containsKey('dropbox') &&
+            createdChannels.containsKey('smb1') &&
+            createdChannels.containsKey('sftp1'),
+      );
       expect(createdChannels.keys, containsAll(['dropbox', 'smb1', 'sftp1']));
       // Healthy Dropbox and SFTP received row1 despite SMB failing at t = 0.
+      await _waitUntil(
+        () =>
+            createdChannels['dropbox']!.remoteString('eeg.csv') == 'row1\n' &&
+            createdChannels['sftp1']!.remoteString('eeg.csv') == 'row1\n' &&
+            (statuses.last?.contains('SMB NAS (err:') ?? false),
+      );
       expect(createdChannels['dropbox']!.remoteString('eeg.csv'), 'row1\n');
       expect(createdChannels['sftp1']!.remoteString('eeg.csv'), 'row1\n');
       expect(createdChannels['smb1']!.remoteString('eeg.csv'), isEmpty);
@@ -230,7 +252,14 @@ void main() {
       await eegFile.writeAsString('row1\nrow2\n', flush: true);
       createdChannels['smb1']!.shouldFail = false;
       now = now.add(const Duration(seconds: 10));
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      // Wait for a post-backoff tick (fixed delays race with tickInFlight).
+      await _waitUntil(
+        () =>
+            createdChannels['smb1']!.remoteString('eeg.csv') ==
+                'row1\nrow2\n' &&
+            createdChannels['sftp1']!.remoteString('eeg.csv') ==
+                'row1\nrow2\n',
+      );
 
       // SMB caught up from byte offset 0 without losing row1!
       expect(
