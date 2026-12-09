@@ -530,6 +530,10 @@ class AcquisitionSession {
     }
   }
 
+  /// Hard ceiling for Preparing. Anything past this (native channel hang,
+  /// missing CCCD callback, etc.) must fail out — never leave the UI stuck.
+  static const _prepareBudget = Duration(seconds: 45);
+
   Future<void> _prepareAndStream(
     BluetoothDevice device, {
     required int epoch,
@@ -537,166 +541,29 @@ class AcquisitionSession {
   }) async {
     if (!_isEpochCurrent(epoch)) return;
     final initialName = _resolvedDeviceName(device);
-    _emit(
-      AcquisitionPreparing(
-        deviceName: initialName,
-        sessionDir: _health.csvSessionPath ?? '',
-        health: _health,
-      ),
-    );
+    _emitPreparing(initialName, phase: 'Starting decode…');
 
     try {
-      await _decode.start();
-      if (!_isEpochCurrent(epoch)) return;
-      _mutateHealth((h) => h.copyWith(clearDecodeMessage: true));
-      await _decodeSub?.cancel();
-      _decodeSub = _decode.results.listen(_onDecodeResult);
-
-      await _negotiateLinkParameters(device);
-      if (!_isEpochCurrent(epoch)) return;
-
-      // Discover services + read DIS 0x2A26 (FW), 0x2A25 (5B binary serial),
-      // and 81072f44 (6B mode config) BEFORE opening CSV/LSL outlets.
-      await _armNotifications(device);
-      if (!_isEpochCurrent(epoch)) return;
-
-      _mutateHealth(
-        (h) => h.copyWith(
-          headsetFirmwareHex: _headsetConfig.headsetFirmwareHex,
-          cryptoVersion: _identity!.sessionKey.isV4 ? 4 : 2,
-          negotiatedMtu: _negotiatedMtu,
-          configuredEegRateHz: _headsetConfig.eegRateHz,
-          configuredMotionRateHz: _headsetConfig.memsRateHz,
-        ),
-      );
-
-      await _rememberPreferred(
-        id: device.remoteId.str,
-        name: _identity!.deviceName,
-      );
-      if (!_isEpochCurrent(epoch)) return;
-
-      // CSV is first-class but must never abort BLE arming.
-      var sessionPath = '';
-      try {
-        final csvStart = await _csv.startSession(
-          saveDirectory: _settings.saveDirectory,
-          identity: _identity!,
-          headsetConfig: _headsetConfig,
-          eegResolutionBits: _headsetConfig.eegResolutionBits,
-          headbandPosition: _settings.headbandPosition,
-          negotiatedMtu: _negotiatedMtu,
-        );
-        sessionPath = csvStart.sessionPath;
-        _mutateHealth(
-          (h) => h.copyWith(
-            csvSessionPath: csvStart.sessionPath,
-            csvMessage: csvStart.message,
-            csvUsingFallback: csvStart.usedFallback,
-          ),
-        );
-      } catch (e) {
-        _mutateHealth(
-          (h) => h.copyWith(
-            csvMessage: 'CSV unavailable: $e (acquisition continues)',
-            csvUsingFallback: true,
-          ),
-        );
-      }
-
-      // XDF is first-class alongside CSV; never abort BLE arming.
-      try {
-        await _xdf.startSession(
-          enabled: _settings.xdfEnabled,
-          sessionDir: sessionPath.isEmpty ? null : sessionPath,
-          sourceId: device.remoteId.str,
-          hostname: _settings.hostname,
-          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-        );
-      } catch (e) {
-        _mutateHealth(
-          (h) => h.copyWith(
-            xdfMessage: 'XDF unavailable: $e (acquisition continues)',
-            clearXdfPath: true,
-          ),
-        );
-      }
-
-      // Enter Streaming before LSL/network — outlet create can take many
-      // seconds on iOS (Bonjour / local-network) and must not hold Preparing.
-      _acceptPackets = true;
-      _reconnectAttempt = 0;
-      _startRateMonitor();
-
-      // Arm link-lost only after Streaming is established so prepare races
-      // cannot start reconnect while discovery is still running.
-      _linkSubs.add(
-        device.connectionState.listen((s) {
-          if (s == BluetoothConnectionState.disconnected) {
-            unawaited(_onLinkLost());
-          }
-        }),
-      );
-
-      if (!_isEpochCurrent(epoch)) return;
-      final streamingName =
-          initialName.isEmpty ? _identity!.deviceName : initialName;
-      _emit(
-        AcquisitionStreaming(
-          deviceName: streamingName,
-          sessionDir: sessionPath.isEmpty
-              ? (_health.csvSessionPath ?? '(no csv)')
-              : sessionPath,
-          health: _health,
-        ),
-      );
-
-      // Idempotent: covers reconnect path that skips Connecting.
-      await StreamingForegroundService.ensureStarted(
-        streamingName,
+      await _prepareAndStreamBody(
+        device,
         epoch: epoch,
+        initialName: initialName,
+      ).timeout(
+        _prepareBudget,
+        onTimeout: () {
+          throw TimeoutException(
+            'Prepare timed out after ${_prepareBudget.inSeconds}s '
+            '(last: ${_health.decodeMessage ?? "unknown phase"})',
+          );
+        },
       );
-
-      // LSL, network, and remote sync are best-effort and must never gate
-      // BLE/CSV startup or keep the UI stuck on Preparing.
-      unawaited(() async {
-        await _lsl.start(
-          enabled: _settings.lslEnabled,
-          sourceId: device.remoteId.str,
-          hostname: _settings.hostname,
-          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-        );
-        // Late outlet create after Stop/reconnect must not leave LSL live.
-        if (!_isEpochCurrent(epoch)) {
-          try {
-            await _lsl.stop();
-          } catch (_) {}
-        }
-      }());
-      unawaited(
-        _network.configure(
-          settings: _settings,
-          deviceId: _identity!.btKeyHex,
-          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-        ),
-      );
-      if (sessionPath.isNotEmpty) {
-        unawaited(
-          _liveSync.start(
-            sessionPath: sessionPath,
-            settings: _settings,
-            flushCsv: () async {
-              await _csv.flush();
-              await _xdf.flush();
-            },
-          ),
-        );
-      }
     } catch (e) {
       if (!_isEpochCurrent(epoch)) return;
+      // queue:false skips FBP's per-device mutex so a hung setNotify/read
+      // cannot block disconnect forever.
+      try {
+        await device.disconnect(queue: false, timeout: 5);
+      } catch (_) {}
       await _orderedTeardown(disconnectBle: true);
       if (resumeReconnectOnFailure && !_userStopRequested) {
         await _beginReconnectAttempt(
@@ -708,8 +575,202 @@ class AcquisitionSession {
     }
   }
 
-  Future<void> _armNotifications(BluetoothDevice device) async {
-    final services = await device.discoverServices();
+  Future<void> _prepareAndStreamBody(
+    BluetoothDevice device, {
+    required int epoch,
+    required String initialName,
+  }) async {
+    await _decode.start().timeout(const Duration(seconds: 8));
+    if (!_isEpochCurrent(epoch)) return;
+    _mutateHealth((h) => h.copyWith(clearDecodeMessage: true));
+    await _decodeSub?.cancel();
+    _decodeSub = _decode.results.listen(_onDecodeResult);
+
+    await _negotiateLinkParameters(device);
+    if (!_isEpochCurrent(epoch)) return;
+
+    // Discover services + read DIS 0x2A26 (FW), 0x2A25 (5B binary serial),
+    // and 81072f44 (6B mode config) BEFORE opening CSV/XDF.
+    await _armNotifications(device, epoch: epoch);
+    if (!_isEpochCurrent(epoch)) return;
+
+    _mutateHealth(
+      (h) => h.copyWith(
+        headsetFirmwareHex: _headsetConfig.headsetFirmwareHex,
+        cryptoVersion: _identity!.sessionKey.isV4 ? 4 : 2,
+        negotiatedMtu: _negotiatedMtu,
+        configuredEegRateHz: _headsetConfig.eegRateHz,
+        configuredMotionRateHz: _headsetConfig.memsRateHz,
+      ),
+    );
+
+    // Persist preferred device off the critical path (prefs I/O must not
+    // pin Preparing).
+    unawaited(
+      _rememberPreferred(
+        id: device.remoteId.str,
+        name: _identity!.deviceName,
+      ),
+    );
+    if (!_isEpochCurrent(epoch)) return;
+
+    _emitPreparing(
+      initialName.isEmpty ? _identity!.deviceName : initialName,
+      phase: 'Opening session files…',
+    );
+
+    // CSV is first-class but must never abort BLE arming.
+    var sessionPath = '';
+    try {
+      final csvStart = await _csv
+          .startSession(
+            saveDirectory: _settings.saveDirectory,
+            identity: _identity!,
+            headsetConfig: _headsetConfig,
+            eegResolutionBits: _headsetConfig.eegResolutionBits,
+            headbandPosition: _settings.headbandPosition,
+            negotiatedMtu: _negotiatedMtu,
+          )
+          .timeout(const Duration(seconds: 8));
+      sessionPath = csvStart.sessionPath;
+      _mutateHealth(
+        (h) => h.copyWith(
+          csvSessionPath: csvStart.sessionPath,
+          csvMessage: csvStart.message,
+          csvUsingFallback: csvStart.usedFallback,
+        ),
+      );
+    } catch (e) {
+      _mutateHealth(
+        (h) => h.copyWith(
+          csvMessage: 'CSV unavailable: $e (acquisition continues)',
+          csvUsingFallback: true,
+        ),
+      );
+    }
+
+    // XDF is first-class alongside CSV; never abort BLE arming.
+    try {
+      await _xdf
+          .startSession(
+            enabled: _settings.xdfEnabled,
+            sessionDir: sessionPath.isEmpty ? null : sessionPath,
+            sourceId: device.remoteId.str,
+            hostname: _settings.hostname,
+            eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+            motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (e) {
+      _mutateHealth(
+        (h) => h.copyWith(
+          xdfMessage: 'XDF unavailable: $e (acquisition continues)',
+          clearXdfPath: true,
+        ),
+      );
+    }
+
+    // Enter Streaming before LSL/network — outlet create / GPS must not
+    // hold Preparing.
+    _acceptPackets = true;
+    _reconnectAttempt = 0;
+    _startRateMonitor();
+
+    // Arm link-lost only after Streaming is established so prepare races
+    // cannot start reconnect while discovery is still running.
+    _linkSubs.add(
+      device.connectionState.listen((s) {
+        if (s == BluetoothConnectionState.disconnected) {
+          unawaited(_onLinkLost());
+        }
+      }),
+    );
+
+    if (!_isEpochCurrent(epoch)) return;
+    final streamingName =
+        initialName.isEmpty ? _identity!.deviceName : initialName;
+    _mutateHealth((h) => h.copyWith(clearDecodeMessage: true));
+    _emit(
+      AcquisitionStreaming(
+        deviceName: streamingName,
+        sessionDir: sessionPath.isEmpty
+            ? (_health.csvSessionPath ?? '(no csv)')
+            : sessionPath,
+        health: _health,
+      ),
+    );
+
+    // Idempotent: covers reconnect path that skips Connecting.
+    await StreamingForegroundService.ensureStarted(
+      streamingName,
+      epoch: epoch,
+    );
+
+    // LSL, network, and remote sync are best-effort and must never gate
+    // BLE/CSV startup or keep the UI stuck on Preparing.
+    unawaited(() async {
+      await _lsl.start(
+        enabled: _settings.lslEnabled,
+        sourceId: device.remoteId.str,
+        hostname: _settings.hostname,
+        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+      );
+      // Late outlet create after Stop/reconnect must not leave LSL live.
+      if (!_isEpochCurrent(epoch)) {
+        try {
+          await _lsl.stop();
+        } catch (_) {}
+      }
+    }());
+    unawaited(
+      _network.configure(
+        settings: _settings,
+        deviceId: _identity!.btKeyHex,
+        eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+        motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+      ),
+    );
+    if (sessionPath.isNotEmpty) {
+      unawaited(
+        _liveSync.start(
+          sessionPath: sessionPath,
+          settings: _settings,
+          flushCsv: () async {
+            await _csv.flush();
+            await _xdf.flush();
+          },
+        ),
+      );
+    }
+  }
+
+  void _emitPreparing(String deviceName, {required String phase}) {
+    _mutateHealth((h) => h.copyWith(decodeMessage: phase));
+    _emit(
+      AcquisitionPreparing(
+        deviceName: deviceName,
+        sessionDir: _health.csvSessionPath ?? '',
+        health: _health,
+      ),
+    );
+  }
+
+  Future<void> _armNotifications(
+    BluetoothDevice device, {
+    required int epoch,
+  }) async {
+    const bleStep = Duration(seconds: 12);
+    final name = _resolvedDeviceName(device);
+    _emitPreparing(name, phase: 'Discovering GATT services…');
+
+    // subscribeToServicesChanged is Android/Linux-only; keep false so a
+    // flaky 0x2A05 notify cannot extend discovery.
+    final services = await device
+        .discoverServices(subscribeToServicesChanged: false)
+        .timeout(bleStep);
+    if (!_isEpochCurrent(epoch)) return;
+
     BluetoothCharacteristic? dataStreamChar;
     BluetoothCharacteristic? legacyMotionChar;
     BluetoothCharacteristic? headsetConfigChar;
@@ -746,18 +807,22 @@ class AcquisitionSession {
       throw StateError('EPOC X stream characteristic 81072f41 not found');
     }
 
+    _emitPreparing(name, phase: 'Reading headset identity…');
+
     // 1. Read DIS 0x2A24 (optional model/build string) & 0x2A26 (2B BE headset_fw).
     String? modelStr;
     if (disModelChar != null) {
       try {
-        modelStr = HeadsetConfig.parseDisModel0x2A24(await disModelChar.read());
+        modelStr = HeadsetConfig.parseDisModel0x2A24(
+          await disModelChar.read().timeout(bleStep),
+        );
       } catch (_) {}
     }
 
     var headsetFw = HeadsetConfig.defaultFirmwareVersion;
     if (disFirmwareChar != null) {
       try {
-        final rawFw = await disFirmwareChar.read();
+        final rawFw = await disFirmwareChar.read().timeout(bleStep);
         final parsedFw = HeadsetConfig.parseDisFirmware0x2A26(
           rawFw,
           modelNumber0x2A24: modelStr,
@@ -774,7 +839,7 @@ class AcquisitionSession {
     List<int>? disSerialBytes;
     if (disSerialChar != null) {
       try {
-        disSerialBytes = await disSerialChar.read();
+        disSerialBytes = await disSerialChar.read().timeout(bleStep);
       } catch (_) {}
     }
 
@@ -782,7 +847,7 @@ class AcquisitionSession {
     HeadsetConfig? parsedCfg;
     if (headsetConfigChar != null) {
       try {
-        final cfgBytes = await headsetConfigChar.read();
+        final cfgBytes = await headsetConfigChar.read().timeout(bleStep);
         parsedCfg = HeadsetConfig.parse(
           cfgBytes,
           headsetFirmware: headsetFw,
@@ -821,21 +886,32 @@ class AcquisitionSession {
       headbandPosition: _settings.headbandPosition,
     );
 
+    if (!_isEpochCurrent(epoch)) return;
+    _emitPreparing(name, phase: 'Enabling EEG notifications…');
+
     // 5. Subscribe CCCD 0x2902 (01 00) on 81072f41 (and 81072f42 if present / fw <= 0x0710).
     // Zero challenge/unlock writes are sent on EPOC X.
+    // Listen before setNotify so a late CCCD callback cannot drop the first frames;
+    // race notify completion against the step budget so a missing OnDescriptorWritten
+    // cannot hang Preparing past [bleStep].
     final streamUuid = dataStreamChar.uuid.toString();
-    await dataStreamChar.setNotifyValue(true);
     _linkSubs.add(
       dataStreamChar.lastValueStream.listen((data) {
         if (!_acceptPackets || data.isEmpty) return;
         _enqueueRaw(PacketKind.eeg, data, characteristicUuid: streamUuid);
       }),
     );
+    try {
+      await dataStreamChar.setNotifyValue(true).timeout(bleStep);
+    } on TimeoutException {
+      throw TimeoutException(
+        'EEG setNotifyValue timed out after ${bleStep.inSeconds}s',
+      );
+    }
 
     if (legacyMotionChar != null) {
       final motionUuid = legacyMotionChar.uuid.toString();
       try {
-        await legacyMotionChar.setNotifyValue(true);
         _linkSubs.add(
           legacyMotionChar.lastValueStream.listen((data) {
             if (!_acceptPackets || data.isEmpty) return;
@@ -846,22 +922,23 @@ class AcquisitionSession {
             );
           }),
         );
+        await legacyMotionChar.setNotifyValue(true).timeout(bleStep);
       } catch (_) {}
     }
 
     // 6. Optional BAS 0x2A19 read/notify (complements primary in-band counter==Fs-1 battery latch).
     if (batteryChar != null) {
       try {
-        final initial = await batteryChar.read();
+        final initial = await batteryChar.read().timeout(bleStep);
         _applyBatteryPayload(initial);
       } catch (_) {}
       try {
-        await batteryChar.setNotifyValue(true);
         _linkSubs.add(
           batteryChar.lastValueStream.listen((data) {
             _applyBatteryPayload(data);
           }),
         );
+        await batteryChar.setNotifyValue(true).timeout(bleStep);
       } catch (_) {}
     }
   }
