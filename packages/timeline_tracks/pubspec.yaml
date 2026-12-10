@@ -1,0 +1,21 @@
+name: timeline_tracks
+description: >
+  Reusable Flutter timeline track plot library modeled after pyPhoTimeline.
+  Provides TrackDatasource / DetailRenderer protocols, shared Unix-time
+  viewport control, MOTION stacked-lane tracks, and SPECTROGRAM (STFT) tracks.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.9.0
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  fftea: ^1.5.0+1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
