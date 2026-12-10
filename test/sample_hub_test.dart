@@ -1,6 +1,11 @@
+import 'dart:typed_data';
+
+import 'package:flutter_emotiv_logger/decode/crypto_codec.dart';
 import 'package:flutter_emotiv_logger/decode/decode_pipeline.dart';
+import 'package:flutter_emotiv_logger/decode/headset_config.dart';
 import 'package:flutter_emotiv_logger/domain/acquisition_health.dart';
 import 'package:flutter_emotiv_logger/domain/samples.dart';
+import 'package:flutter_emotiv_logger/sinks/emotiv_lsl_outlet_meta.dart';
 import 'package:flutter_emotiv_logger/sinks/lsl_sink.dart';
 import 'package:flutter_emotiv_logger/sinks/sample_hub.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,11 +105,21 @@ void main() {
       var health = const AcquisitionHealth();
       final hub = SampleHub(onHealth: (fn) => health = fn(health));
       final sink = LslSink(hub: hub, onHealth: (fn) => health = fn(health));
-      final sourceId = 'flutter_test_${DateTime.now().microsecondsSinceEpoch}';
+      final keyBytes = Uint8List.fromList(
+        List<int>.generate(16, (i) => 0x10 + (i % 16)),
+      );
+      // Unique per run so parallel/repeated resolves don't collide.
+      keyBytes[15] = DateTime.now().microsecondsSinceEpoch & 0xFF;
+      final sourceId = EmotivLslOutletMeta.lslSourceId(keyBytes);
+      final cfg = HeadsetConfig.bleDefaults(serialHex: 'E50202E9');
 
       final status = await sink.start(
         enabled: true,
-        sourceId: sourceId,
+        keyBytes: keyBytes,
+        btKeyHex: 'E50202E9',
+        headsetConfig: cfg,
+        isV4: false,
+        headbandPosition: HeadbandPosition.top,
         hostname: 'iPhone',
         eegRateHz: 256.0,
         motionRateHz: 32.0,

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_emotiv_logger/app/providers.dart';
 import 'package:flutter_emotiv_logger/sessions/background_transfer.dart';
+import 'package:flutter_emotiv_logger/sessions/dropbox_background_upload.dart';
 import 'package:flutter_emotiv_logger/sessions/dropbox_sync.dart';
 import 'package:flutter_emotiv_logger/sessions/session_transfer.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -166,6 +167,7 @@ void main() {
       final uploadedRemote = <String>[];
       final dropbox = DropboxSync(
         ensureReadyOverride: () async {},
+        remoteFileSizes: (_) async => const {},
         rawUpload: (localPath, remotePath, onProgress) async {
           if (remotePath.endsWith('/session_a/eeg.csv')) {
             throw StateError('503 service unavailable');
@@ -200,6 +202,122 @@ void main() {
       expect(await File(p.join(s2.path, 'eeg.csv')).readAsString(), 'b_eeg');
     },
   );
+
+  test(
+    'DropboxSync background batch enqueues all pending files up front',
+    () async {
+      final root = await Directory.systemTemp.createTemp('dropbox_bg_batch_');
+      addTearDown(() => root.delete(recursive: true));
+
+      final s1 = await _makeSession(root, 'session_a', {
+        'eeg.csv': 'a_eeg',
+        'session.json': '{"a":1}',
+      });
+      final s2 = await _makeSession(root, 'session_b', {
+        'eeg.csv': 'b_eeg',
+      });
+
+      List<DropboxPendingFile>? enqueued;
+      final dropbox = DropboxSync(
+        ensureReadyOverride: () async {},
+        remoteFileSizes: (_) async => const {},
+        backgroundBatchUploader: ({
+          required files,
+          onProgress,
+          isCancelled,
+        }) async {
+          enqueued = List<DropboxPendingFile>.from(files);
+          for (final f in files) {
+            onProgress?.call(
+              TransferProgress(
+                sessionFolder: f.sessionFolder,
+                fileName: f.fileName,
+                fileIndex: f.fileIndex,
+                fileCount: f.fileCount,
+                bytesSent: f.length,
+                bytesTotal: f.length,
+                done: true,
+              ),
+            );
+          }
+          return const [];
+        },
+      );
+
+      final report = await dropbox.uploadSessions(
+        [s1.path, s2.path],
+        remoteRoot: 'EmotivSessions',
+      );
+
+      expect(enqueued, isNotNull);
+      expect(enqueued!.length, 3);
+      expect(
+        enqueued!.map((f) => f.remotePath).toSet(),
+        {
+          '/EmotivSessions/session_a/eeg.csv',
+          '/EmotivSessions/session_a/session.json',
+          '/EmotivSessions/session_b/eeg.csv',
+        },
+      );
+      expect(report.isFullSuccess, isTrue);
+      expect(report.succeededSessions.toSet(), {'session_a', 'session_b'});
+      expect(await File(p.join(s1.path, 'eeg.csv')).readAsString(), 'a_eeg');
+    },
+  );
+
+  test(
+    'DropboxSync background batch maps per-file failures without deleting locals',
+    () async {
+      final root = await Directory.systemTemp.createTemp('dropbox_bg_fail_');
+      addTearDown(() => root.delete(recursive: true));
+
+      final s1 = await _makeSession(root, 'session_a', {
+        'eeg.csv': 'a_eeg',
+        'motion.csv': 'a_motion',
+      });
+
+      final dropbox = DropboxSync(
+        ensureReadyOverride: () async {},
+        remoteFileSizes: (_) async => const {},
+        backgroundBatchUploader: ({
+          required files,
+          onProgress,
+          isCancelled,
+        }) async {
+          return [
+            TransferItemFailure(
+              sessionFolder: files.first.sessionFolder,
+              fileName: 'eeg.csv',
+              error: '403 forbidden',
+            ),
+          ];
+        },
+      );
+
+      final report = await dropbox.uploadSessions(
+        [s1.path],
+        remoteRoot: 'EmotivSessions',
+      );
+
+      expect(report.succeededSessions, isEmpty);
+      expect(report.failures.single.fileName, 'eeg.csv');
+      expect(await File(p.join(s1.path, 'eeg.csv')).readAsString(), 'a_eeg');
+      expect(
+        await File(p.join(s1.path, 'motion.csv')).readAsString(),
+        'a_motion',
+      );
+    },
+  );
+
+  test('parseDropboxUploadMeta reads session and file name', () {
+    expect(
+      parseDropboxUploadMeta(
+        '{"sessionFolder":"session_x","fileName":"eeg.csv","length":10}',
+      ),
+      (sessionFolder: 'session_x', fileName: 'eeg.csv'),
+    );
+    expect(parseDropboxUploadMeta('not-json'), isNull);
+  });
 
   test(
     'BackgroundTransferNotifier runs queued jobs asynchronously without blocking caller',

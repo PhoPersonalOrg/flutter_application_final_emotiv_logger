@@ -8,6 +8,8 @@
             "name": "flutter_application_final_emotiv_logger",
             "request": "launch",
             "type": "dart",
+            "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
+            "program": "lib/main.dart",
             "toolArgs": [
                 "--dart-define-from-file=.env"
             ]
@@ -17,6 +19,8 @@
             "request": "launch",
             "type": "dart",
             "flutterMode": "profile",
+            "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
+            "program": "lib/main.dart",
             "toolArgs": [
                 "--dart-define-from-file=.env"
             ]
@@ -26,6 +30,8 @@
             "request": "launch",
             "type": "dart",
             "flutterMode": "release",
+            "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
+            "program": "lib/main.dart",
             "toolArgs": [
                 "--dart-define-from-file=.env"
             ]

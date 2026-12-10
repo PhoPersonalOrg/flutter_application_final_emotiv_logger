@@ -109,6 +109,22 @@ class LiveEegPlotUiState {
 
   bool get canScrub => historyLength > viewWindowSamples || lagSamples > 0;
   bool get showLiveButton => !followingLive || lagSamples > 0;
+
+  /// Seconds from the visible window start to newest sample (always ≥ 0).
+  double get windowStartOffsetSeconds {
+    final n = snapshot.sampleCount;
+    if (n <= 0) {
+      return lagSamples / EegSample.nominalRateHz;
+    }
+    return (lagSamples + n) / EegSample.nominalRateHz;
+  }
+
+  /// Compact label for [windowStartOffsetSeconds], e.g. `-38s`.
+  String get windowStartOffsetLabel {
+    final secs = windowStartOffsetSeconds.round();
+    if (secs <= 0) return '0s';
+    return '-${secs}s';
+  }
 }
 
 /// Preallocated circular EEG history buffer + fixed-cadence CQ history.

@@ -6,9 +6,9 @@
 class AcquisitionFeatureFlags {
   AcquisitionFeatureFlags._();
 
-  static const bool xdf = false;
-  static const bool lsl = false;
-  static const bool liveSync = false;
-  static const bool gps = false;
-  static const bool backgroundDisconnectAlert = false;
+  static const bool xdf = true;
+  static const bool lsl = true;
+  static const bool liveSync = true;
+  static const bool gps = true;
+  static const bool backgroundDisconnectAlert = true;
 }

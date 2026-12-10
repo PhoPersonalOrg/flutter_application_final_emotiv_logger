@@ -167,7 +167,11 @@ class AcquisitionSession {
           _lsl
               .start(
                 enabled: settings.lslEnabled,
-                sourceId: _device!.remoteId.str,
+                keyBytes: _identity?.keyBytes,
+                btKeyHex: _identity?.btKeyHex ?? '',
+                headsetConfig: _headsetConfig,
+                isV4: _identity?.sessionKey.isV4 ?? _headsetConfig.isV4,
+                headbandPosition: settings.headbandPosition,
                 hostname: settings.hostname,
                 eegRateHz: _headsetConfig.eegRateHz.toDouble(),
                 motionRateHz: _headsetConfig.memsRateHz.toDouble(),
@@ -379,7 +383,11 @@ class AcquisitionSession {
         await _xdf.startSession(
           enabled: true,
           sessionDir: sessionPath.isEmpty ? null : sessionPath,
-          sourceId: device.remoteId.str,
+          keyBytes: _identity!.keyBytes,
+          btKeyHex: _identity!.btKeyHex,
+          headsetConfig: _headsetConfig,
+          isV4: _identity!.sessionKey.isV4,
+          headbandPosition: _settings.headbandPosition,
           hostname: _settings.hostname,
           eegRateHz: _headsetConfig.eegRateHz.toDouble(),
           motionRateHz: _headsetConfig.memsRateHz.toDouble(),
@@ -659,7 +667,11 @@ class AcquisitionSession {
             .startSession(
               enabled: true,
               sessionDir: sessionPath.isEmpty ? null : sessionPath,
-              sourceId: device.remoteId.str,
+              keyBytes: _identity!.keyBytes,
+              btKeyHex: _identity!.btKeyHex,
+              headsetConfig: _headsetConfig,
+              isV4: _identity!.sessionKey.isV4,
+              headbandPosition: _settings.headbandPosition,
               hostname: _settings.hostname,
               eegRateHz: _headsetConfig.eegRateHz.toDouble(),
               motionRateHz: _headsetConfig.memsRateHz.toDouble(),
@@ -724,7 +736,11 @@ class AcquisitionSession {
       unawaited(() async {
         await _lsl.start(
           enabled: _settings.lslEnabled,
-          sourceId: device.remoteId.str,
+          keyBytes: _identity!.keyBytes,
+          btKeyHex: _identity!.btKeyHex,
+          headsetConfig: _headsetConfig,
+          isV4: _identity!.sessionKey.isV4,
+          headbandPosition: _settings.headbandPosition,
           hostname: _settings.hostname,
           eegRateHz: _headsetConfig.eegRateHz.toDouble(),
           motionRateHz: _headsetConfig.memsRateHz.toDouble(),
@@ -736,7 +752,7 @@ class AcquisitionSession {
         }
       }());
     } else {
-      unawaited(_lsl.start(enabled: false, sourceId: device.remoteId.str));
+      unawaited(_lsl.start(enabled: false));
     }
     unawaited(
       _network.configure(
