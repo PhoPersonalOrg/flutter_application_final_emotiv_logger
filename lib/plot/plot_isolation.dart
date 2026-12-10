@@ -14,8 +14,11 @@
 ///    or sink drain paths. LTTB / gap-aware downsample run on [PlotPrepPipeline].
 /// 5. If a visual feature cannot stay cheap under streaming, cut it or confine
 ///    it to offline / non-recording review ([OfflineEegTimelinePage]).
-/// 6. Kill switch: [AcquisitionFeatureFlags.livePlots] and
-///    [AppSettings.livePlotsEnabled] — both must be true to drain the hub.
+/// 6. Kill switches:
+///    - Live hub drain/paint: [AcquisitionFeatureFlags.livePlots] and
+///      [AppSettings.livePlotsEnabled] — both must be true to drain the hub.
+///    - Offline Sessions timeline: [AcquisitionFeatureFlags.offlineTimeline]
+///      — when false, Sessions → “Review EEG…” is disabled.
 ///
 /// Validation gates before any GPU / OpenGL experiment:
 /// - Streaming stress: CSV/XDF/LSL drop counters must not rise vs baseline.

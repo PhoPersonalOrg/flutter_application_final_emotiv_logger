@@ -18,4 +18,11 @@ class AcquisitionFeatureFlags {
   /// Prefer [AppSettings.livePlotsEnabled] for a user-facing toggle; both must
   /// be true for plots to run (see `lib/plot/plot_isolation.dart`).
   static const bool livePlots = true;
+
+  /// Master kill switch for offline Sessions EEG timeline review
+  /// (pyPhoTimeline-style overview + stacked tracks).
+  ///
+  /// When false, hide/disable Sessions → “Review EEG…”. Live plots remain
+  /// under [livePlots].
+  static const bool offlineTimeline = true;
 }
