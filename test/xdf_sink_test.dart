@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_emotiv_logger/decode/crypto_codec.dart';
 import 'package:flutter_emotiv_logger/decode/decode_pipeline.dart';
@@ -7,12 +8,69 @@ import 'package:flutter_emotiv_logger/decode/headset_config.dart';
 import 'package:flutter_emotiv_logger/domain/acquisition_health.dart';
 import 'package:flutter_emotiv_logger/domain/samples.dart';
 import 'package:flutter_emotiv_logger/sinks/csv_sink.dart';
+import 'package:flutter_emotiv_logger/sinks/emotiv_lsl_outlet_meta.dart';
 import 'package:flutter_emotiv_logger/sinks/sample_hub.dart';
 import 'package:flutter_emotiv_logger/sinks/xdf_sink.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xdf/xdf.dart';
 
+final _testKeyBytes = Uint8List.fromList(
+  List<int>.generate(16, (i) => 0xA0 + i),
+);
+const _testBtKeyHex = 'E50202E9';
+final _testHeadsetConfig = HeadsetConfig.bleDefaults(
+  headsetFirmware: 0x0720,
+  serialHex: _testBtKeyHex,
+);
+
+Future<void> _startXdf(
+  XdfSink sink, {
+  required bool enabled,
+  required String? sessionDir,
+  String hostname = 'LabPhone',
+  double eegRateHz = 128,
+  double motionRateHz = 32,
+  HeadbandPosition headband = HeadbandPosition.top,
+}) {
+  return sink.startSession(
+    enabled: enabled,
+    sessionDir: sessionDir,
+    keyBytes: _testKeyBytes,
+    btKeyHex: _testBtKeyHex,
+    headsetConfig: _testHeadsetConfig,
+    isV4: false,
+    headbandPosition: headband,
+    hostname: hostname,
+    eegRateHz: eegRateHz,
+    motionRateHz: motionRateHz,
+  );
+}
+
+void _expectEmotivLslParity(String xml, {required String name, required String type}) {
+  expect(xml, contains('<name>$name</name>'));
+  expect(xml, contains('<type>$type</type>'));
+  expect(xml, contains('<source_id>Emotiv Epoc X_8_'));
+  expect(xml, contains('<manufacturer>emotiv_lsl</manufacturer>'));
+  expect(xml, contains('<version>0.1.4</version>'));
+  expect(xml, contains('<phopylslhelper>'));
+  expect(xml, contains('<version>1.0.3</version>'));
+  expect(xml, contains('<stream_start_datetime>'));
+  expect(xml, contains('<stream_start_lsl_local_offset_seconds>'));
+  expect(
+    RegExp(
+      r'<stream_start_datetime>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (AM|PM)</stream_start_datetime>',
+    ).hasMatch(xml),
+    isTrue,
+  );
+  expect(xml, contains('<crypto_version>V2</crypto_version>'));
+  expect(xml, contains('<usb_dongle_serial>E50202E9</usb_dongle_serial>'));
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
+
   test('SampleHub fans EEG/Motion to XDF queues independently', () {
     var health = const AcquisitionHealth();
     final hub = SampleHub(
@@ -55,10 +113,10 @@ void main() {
     final hub = SampleHub(onHealth: (fn) => health = fn(health));
     final sink = XdfSink(hub: hub, onHealth: (fn) => health = fn(health));
 
-    await sink.startSession(
+    await _startXdf(
+      sink,
       enabled: true,
       sessionDir: tmp.path,
-      sourceId: 'test-source',
       hostname: 'LabPhone',
       eegRateHz: 128,
       motionRateHz: 32,
@@ -103,11 +161,38 @@ void main() {
     expect(result.whereTag(XdfChunkTag.streamFooter).length, 3);
 
     final headers = result.whereTag(XdfChunkTag.streamHeader).toList();
-    expect(chunkXml(headers[0]), contains('<name>Epoc X</name>'));
-    expect(chunkXml(headers[0]), contains('<type>EEG</type>'));
-    expect(chunkXml(headers[0]), contains('<hostname>LabPhone</hostname>'));
-    expect(chunkXml(headers[1]), contains('<name>Epoc X eQuality</name>'));
-    expect(chunkXml(headers[2]), contains('<name>Epoc X Motion</name>'));
+    final eegXml = chunkXml(headers[0]);
+    final cqXml = chunkXml(headers[1]);
+    final motionXml = chunkXml(headers[2]);
+
+    _expectEmotivLslParity(eegXml, name: 'Epoc X', type: 'EEG');
+    expect(eegXml, contains('<hostname>LabPhone</hostname>'));
+    expect(eegXml, contains('<scaling_factor>1</scaling_factor>'));
+    expect(eegXml, contains('<adc_div>7.8</adc_div>'));
+    expect(eegXml, contains('<adc_scale_note>'));
+    expect(eegXml, contains('<eeg_layout>'));
+    expect(eegXml, contains('<cap><name>easycap-M1</name>'));
+
+    _expectEmotivLslParity(cqXml, name: 'Epoc X eQuality', type: 'Raw');
+    expect(cqXml, contains('<label>qAF3</label>'));
+    expect(cqXml, contains('<cq_note>'));
+
+    _expectEmotivLslParity(
+      motionXml,
+      name: 'Epoc X Motion',
+      type: EmotivLslOutletMeta.motionStreamType,
+    );
+    expect(motionXml, contains('<type>QUAT</type>'));
+    expect(motionXml, contains('<scaling_factor>16384</scaling_factor>'));
+    expect(motionXml, contains('<type>ACC</type>'));
+    expect(motionXml, contains('<type>MAG</type>'));
+    expect(motionXml, contains('<headband_position>top</headband_position>'));
+    expect(motionXml, contains('<motion_layout>'));
+
+    final sourceId = EmotivLslOutletMeta.lslSourceId(_testKeyBytes);
+    expect(eegXml, contains('<source_id>$sourceId</source_id>'));
+    expect(cqXml, contains('<source_id>$sourceId</source_id>'));
+    expect(motionXml, contains('<source_id>$sourceId</source_id>'));
 
     final footer = chunkXml(result.whereTag(XdfChunkTag.streamFooter).first);
     expect(footer, contains('<sample_count>5</sample_count>'));
@@ -133,10 +218,10 @@ void main() {
     var health = const AcquisitionHealth();
     final hub = SampleHub(onHealth: (_) {});
     final sink = XdfSink(hub: hub, onHealth: (fn) => health = fn(health));
-    await sink.startSession(
+    await _startXdf(
+      sink,
       enabled: false,
       sessionDir: tmp.path,
-      sourceId: 'x',
     );
     expect(File('${tmp.path}/recording.xdf').existsSync(), isFalse);
     expect(health.xdfMessage, contains('disabled'));
@@ -177,7 +262,11 @@ void main() {
       await xdf.startSession(
         enabled: xdfEnabled,
         sessionDir: start.sessionPath,
-        sourceId: 'dual-test',
+        keyBytes: identity.keyBytes,
+        btKeyHex: identity.btKeyHex,
+        headsetConfig: cfg,
+        isV4: identity.sessionKey.isV4,
+        headbandPosition: HeadbandPosition.top,
         eegRateHz: cfg.eegRateHz.toDouble(),
         motionRateHz: cfg.memsRateHz.toDouble(),
       );
@@ -219,6 +308,9 @@ void main() {
         final chunks = readXdfFile('${start.sessionPath}/recording.xdf');
         expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 3);
         expect(chunks.whereTag(XdfChunkTag.streamFooter), isNotEmpty);
+        final eegXml = chunkXml(chunks.whereTag(XdfChunkTag.streamHeader).first);
+        expect(eegXml, contains('<phopylslhelper>'));
+        expect(eegXml, contains('<source_id>Emotiv Epoc X_8_'));
       } else {
         expect(File('${start.sessionPath}/recording.xdf').existsSync(), isFalse);
         expect(health.xdfMessage, contains('disabled'));

@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:liblsl/lsl.dart';
 
 import '../app/settings.dart';
+import '../decode/crypto_codec.dart';
+import '../decode/headset_config.dart';
 import '../domain/acquisition_health.dart';
 import '../domain/samples.dart';
+import 'emotiv_lsl_outlet_meta.dart';
 import 'sample_hub.dart';
 
 /// Normalizes the configured LSL outlet hostname, falling back to
@@ -18,7 +22,7 @@ String resolveLslHostname(String? raw) {
 /// In-process LSL outlets backed by vendored `liblsl`:
 /// - `Epoc X` (`EEG`, 14 channels in `uV`)
 /// - `Epoc X eQuality` (`Raw`, 14 per-electrode Cortex CQ grades `qAF3..qAF4`)
-/// - `Epoc X Motion` (`Accelerometer`, 10 IMU channels `Q0..MagZ`)
+/// - `Epoc X Motion` (`SIGNAL`, 10 IMU channels `Q0..MagZ`)
 class LslSink {
   LslSink({
     required this.hub,
@@ -49,10 +53,14 @@ class LslSink {
 
   Future<LslSubsystemStatus> start({
     required bool enabled,
-    required String sourceId,
+    Uint8List? keyBytes,
+    String btKeyHex = '',
+    HeadsetConfig? headsetConfig,
+    bool isV4 = false,
+    HeadbandPosition headbandPosition = HeadbandPosition.top,
     String hostname = AppSettings.defaultHostname,
-    double eegRateHz = EegSample.nominalRateHz,
-    double motionRateHz = MotionSample.nominalRateHz,
+    double? eegRateHz,
+    double? motionRateHz,
   }) async {
     await stop();
     if (!enabled) {
@@ -64,8 +72,38 @@ class LslSink {
       );
       return LslSubsystemStatus.disabled;
     }
+    if (keyBytes == null || headsetConfig == null) {
+      onHealth(
+        (h) => h.copyWith(
+          lslStatus: LslSubsystemStatus.degraded,
+          lslMessage: 'LSL unavailable: missing device identity',
+        ),
+      );
+      return LslSubsystemStatus.degraded;
+    }
 
     final effectiveHostname = resolveLslHostname(hostname);
+    final effectiveEegHz = eegRateHz ?? headsetConfig.eegRateHz.toDouble();
+    final effectiveMotionHz =
+        motionRateHz ?? headsetConfig.memsRateHz.toDouble();
+    final sync = StreamStartSync.capture();
+    final ctx = EmotivLslOutletContext(
+      sourceId: EmotivLslOutletMeta.lslSourceId(keyBytes),
+      hostname: effectiveHostname,
+      sync: sync,
+      device: EmotivLslDeviceDesc.fromSession(
+        btKeyHex: btKeyHex,
+        config: headsetConfig,
+        isV4: isV4,
+      ),
+      headband: headbandPosition,
+      eegRateHz: effectiveEegHz,
+      motionRateHz: effectiveMotionHz,
+      adcDiv: EmotivLslOutletMeta.adcDivForResolution(
+        headsetConfig.eegResolutionBits,
+      ),
+      createdAt: sync.lslLocalOffsetSeconds,
+    );
 
     try {
       final platform = Platform.operatingSystem;
@@ -74,17 +112,14 @@ class LslSink {
         streamName: 'Epoc X',
         streamType: LSLContentType.eeg,
         channelCount: EegSample.channelCount,
-        sampleRate: eegRateHz,
+        sampleRate: effectiveEegHz,
         channelFormat: LSLChannelFormat.float32,
-        sourceId: sourceId,
+        sourceId: ctx.sourceId,
         hostname: effectiveHostname,
       );
-      _addChannelMetadata(
-        _eegInfo!,
-        labels: EegSample.channelNames,
-        unit: 'microvolts',
-        channelType: 'EEG',
-      );
+      _applyOutletDesc(_eegInfo!, (root) {
+        EmotivLslOutletDescApplier.applyEeg(root, ctx);
+      });
       _eegOutlet = await LSL
           .createOutlet(
             streamInfo: _eegInfo!,
@@ -98,17 +133,14 @@ class LslSink {
           streamName: EegSample.qualityStreamName,
           streamType: LSLContentType.custom(EegSample.qualityStreamType),
           channelCount: EegSample.channelCount,
-          sampleRate: eegRateHz,
+          sampleRate: effectiveEegHz,
           channelFormat: LSLChannelFormat.float32,
-          sourceId: sourceId,
+          sourceId: ctx.sourceId,
           hostname: effectiveHostname,
         );
-        _addChannelMetadata(
-          _qualityInfo!,
-          labels: EegSample.qualityChannelNames,
-          unit: 'cq',
-          channelType: 'CQ',
-        );
+        _applyOutletDesc(_qualityInfo!, (root) {
+          EmotivLslOutletDescApplier.applyQuality(root, ctx);
+        });
         _qualityOutlet = await LSL
             .createOutlet(
               streamInfo: _qualityInfo!,
@@ -127,23 +159,21 @@ class LslSink {
         _qualityInfo = null;
       }
 
-      if (motionRateHz > 0) {
+      if (effectiveMotionHz > 0) {
         try {
           _motionInfo = await LSL.createStreamInfo(
             streamName: 'Epoc X Motion',
-            streamType: LSLContentType.custom('Accelerometer'),
+            streamType:
+                LSLContentType.custom(EmotivLslOutletMeta.motionStreamType),
             channelCount: MotionSample.channelCount,
-            sampleRate: motionRateHz,
+            sampleRate: effectiveMotionHz,
             channelFormat: LSLChannelFormat.float32,
-            sourceId: sourceId,
+            sourceId: ctx.sourceId,
             hostname: effectiveHostname,
           );
-          _addChannelMetadata(
-            _motionInfo!,
-            labels: MotionSample.channelNames,
-            unit: 'raw',
-            channelType: 'Accelerometer',
-          );
+          _applyOutletDesc(_motionInfo!, (root) {
+            EmotivLslOutletDescApplier.applyMotion(root, ctx);
+          });
           _motionOutlet = await LSL
               .createOutlet(
                 streamInfo: _motionInfo!,
@@ -170,7 +200,7 @@ class LslSink {
         (h) => h.copyWith(
           lslStatus: LslSubsystemStatus.active,
           lslMessage:
-              'LSL active ($effectiveHostname, ${eegRateHz.toStringAsFixed(0)}/${motionRateHz.toStringAsFixed(0)} Hz) on $platform',
+              'LSL active ($effectiveHostname, ${effectiveEegHz.toStringAsFixed(0)}/${effectiveMotionHz.toStringAsFixed(0)} Hz) on $platform',
         ),
       );
       return LslSubsystemStatus.active;
@@ -186,21 +216,12 @@ class LslSink {
     }
   }
 
-  void _addChannelMetadata(
-    LSLStreamInfoWithMetadata info, {
-    required List<String> labels,
-    required String unit,
-    required String channelType,
-  }) {
+  void _applyOutletDesc(
+    LSLStreamInfoWithMetadata info,
+    void Function(dynamic root) apply,
+  ) {
     try {
-      final root = info.description.value;
-      final channels = root.addChildElement('channels');
-      for (final label in labels) {
-        final ch = channels.addChildElement('channel');
-        ch.addChildValue('label', label);
-        ch.addChildValue('unit', unit);
-        ch.addChildValue('type', channelType);
-      }
+      apply(info.description.value);
     } catch (_) {}
   }
 

@@ -1,115 +1,183 @@
 ---
 name: XDF stream sync metadata
-overview: Embed LabRecorder/emotiv-lsl-compatible `phopylslhelper` stream-start sync metadata into each XDF StreamHeader so PhoOfflineEEG can load `recording.xdf` in full-data mode.
+overview: Make Flutter XDF StreamHeaders feature-complete and identical to emotiv-lsl LSL outlet StreamInfo.desc (channels, device fields, manufacturer/version, and full EasyTimeSync/phopylslhelper sync metadata) so PhoOfflineEEG and other downstream XDF readers load them the same as LabRecorder captures.
 todos:
-  - id: embed-phopylslhelper
-    content: Capture sync point in XdfSink.startSession and embed phopylslhelper stream_start_* + version in each StreamHeader desc
-    status: pending
-  - id: test-header-metadata
-    content: Extend xdf_sink_test.dart to assert phopylslhelper keys are present in all three stream headers
-    status: pending
+  - id: shared-outlet-meta
+    content: Add shared emotiv-lsl outlet StreamInfo/desc XML builder (readable_dt_str, phopylslhelper EasyTimeSync, common+per-stream desc, source_id scheme)
+    status: completed
+  - id: wire-xdf-sink
+    content: Rewrite XdfSink headers to use the shared builder; pass identity/config/headband; fix Motion type to SIGNAL and source_id to Emotiv Epoc X_8_<keyhex>
+    status: completed
+  - id: wire-lsl-sink
+    content: Point LslSink channel/common desc at the same builder so live LSL outlets match emotiv-lsl when the LSL flag is re-enabled
+    status: completed
+  - id: wire-session-args
+    content: Pass DeviceIdentity, HeadsetConfig, and headbandPosition into XdfSink.startSession (and LslSink.start) from acquisition_session prepare/split
+    status: completed
+  - id: tests-parity
+    content: Extend xdf_sink_test (and focused unit tests) to assert full desc/phopylslhelper/channel parity for EEG, eQuality, and Motion
+    status: completed
 isProject: false
 ---
 
-# Add phopylslhelper stream-start metadata to XDF headers
+# Full emotiv-lsl StreamHeader parity for Flutter XDF
 
-## Cause
+## Goal
 
-PhoOfflineEEG ([`xdf_files.py`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/PhoPyMNEHelper/src/phopymnehelper/xdf_files.py) ~1016–1023) requires per-stream `stream_start_datetime` after parsing StreamHeader `desc`. Without it (and `should_load_full_file_data=True`), it raises exactly the error you saw.
+XDF StreamHeaders written by this app must be **feature-complete and identical** to the LSL outlets produced by [`emotiv_epoc_x.py`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/emotiv_lsl/emotiv_epoc_x.py) + [`emotiv_base.add_lsl_outlet_info_common`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/emotiv_lsl/emotiv_base.py) + [`EasyTimeSyncParsingMixin_add_lsl_outlet_info`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/phopylslhelper/src/phopylslhelper/easy_time_sync.py). LabRecorder only records outlet `desc`; Flutter writes XDF directly, so it must embed the same XML.
 
-**LabRecorder does not invent this metadata.** It records whatever is already in each LSL outlet’s `StreamInfo.desc`. On the Python path, [`EasyTimeSyncParsingMixin_add_lsl_outlet_info`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/phopylslhelper/src/phopylslhelper/easy_time_sync.py) (called from [`emotiv_base.add_lsl_outlet_info_common`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/emotiv_lsl/emotiv_base.py)) writes:
+## Cause (current gap)
+
+[`XdfSink._streamHeaderXml`](lib/sinks/xdf_sink.dart) only emits `<desc><channels>…</desc>` (label/unit/type, no scaling, no device/common/phopylslhelper). PhoOfflineEEG then fails:
+
+> we need the stream start custom metadata unless in `(should_load_full_file_data==False)` mode.
+
+Known Flutter vs emotiv-lsl inventory divergences ([`test_client_compat_inventory.py`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/tests/test_client_compat_inventory.py)) that this plan also closes in XDF (and LSL sink):
+
+- Motion type: Flutter `Accelerometer` → emotiv-lsl `SIGNAL`
+- `source_id`: Flutter BLE `remoteId` → `Emotiv Epoc X_8_<crypto_key_hex>`
+
+## Reference outlet inventory (ground truth)
+
+### Top-level StreamInfo (all three)
+
+| Field | EEG | eQuality | Motion |
+|------|-----|----------|--------|
+| name | `Epoc X` | `Epoc X eQuality` | `Epoc X Motion` |
+| type | `EEG` | `Raw` | `SIGNAL` |
+| channel_count | 14 | 14 | 10 |
+| channel_format | float32 | float32 | float32 |
+| source_id | `Emotiv Epoc X_8_<keyhex>` (shared) | same | same |
+
+### Common `desc` ([`add_lsl_outlet_info_common`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/emotiv_lsl/emotiv_base.py))
 
 ```xml
-<desc>
-  <channels>...</channels>
-  <!-- other emotiv fields -->
-  <phopylslhelper>
-    <version>1.0.3</version>
-    <stream_start_datetime>2026-12-09 07:54:37 PM</stream_start_datetime>
-    <stream_start_lsl_local_offset_seconds>12345.678901</stream_start_lsl_local_offset_seconds>
-  </phopylslhelper>
-</desc>
+<manufacturer>emotiv_lsl</manufacturer>
+<version>0.1.4</version>
+<description>Logged by the open-source tool 'emotiv_lsl' to record raw data from Emotiv headsets.</description>
 ```
 
-Datetime format is [`readable_dt_str`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/phopylslhelper/src/phopylslhelper/general_helpers.py): `%Y-%m-%d %I:%M:%S %p` in UTC (e.g. `2026-12-09 07:54:37 PM`).
+### EasyTimeSync / `phopylslhelper` (required by PhoOfflineEEG)
 
-The Flutter writer builds headers in [`XdfSink._streamHeaderXml`](lib/sinks/xdf_sink.dart) with only channels:
+At outlet construction, emotiv-lsl only captures **`stream_start`** (`init_EasyTimeSyncParsingMixin` → `capture_stream_start_timestamps`). It does **not** call `capture_recording_start_timestamps`, so outlets do **not** include `recording_start_*`. Match that exactly:
 
-```430:431:lib/sinks/xdf_sink.dart
-        '<desc><channels>${channels.toString()}</channels></desc>'
-        '</info>';
+```xml
+<phopylslhelper>
+  <version>1.0.3</version>
+  <stream_start_datetime>2026-12-09 07:54:37 PM</stream_start_datetime>
+  <stream_start_lsl_local_offset_seconds>1733783677.123456</stream_start_lsl_local_offset_seconds>
+</phopylslhelper>
 ```
 
-So pyxdf never yields `stream_start_datetime`, and PhoOfflineEEG skips the file.
+- Datetime via [`readable_dt_str`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/phopylslhelper/src/phopylslhelper/general_helpers.py): UTC `%Y-%m-%d %I:%M:%S %p`
+- Offset: same capture domain as sample timestamps. Flutter samples use `receiveMonoUs/1e6` where `receiveMonoUs = DateTime.now().microsecondsSinceEpoch` → set offset to that same epoch-seconds value at header write
+- Capture **once** per `startSession` and reuse for all three streams
+- Parser ([`parse_and_add_lsl_outlet_info_from_desc`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/phopylslhelper/src/phopylslhelper/easy_time_sync.py)) flattens every `*_datetime` / `*_lsl_local_offset_seconds` under `phopylslhelper`; PhoOfflineEEG requires `stream_start_datetime` present as a column
+
+### Device `desc` ([`_append_usb_device_desc`](file:///Users/pho/repo/EmotivEpocRepos2025/ACTIVE_DEV/emotiv-lsl/emotiv_lsl/emotiv_epoc_x.py))
+
+Emit when values are available from Flutter identity/config:
+
+- `usb_dongle_serial` ← `identity.btKeyHex` (BLE analogue of str `serial_number`)
+- `headset_serial` ← `EPOCX-{btKeyHex}` (or `disSerialHex` if already `EPOCX-…`)
+- `headset_fw` ← `0xHHHH` from `HeadsetConfig.headsetFirmwareHex`
+- `dongle_fw` ← only if `dongleFirmware != 0`
+- `crypto_version` ← `V4` / `V2` from `sessionKey.isV4`
+
+### Per-stream `desc` + channels
+
+**EEG** (`get_lsl_outlet_eeg_stream_info`):
+
+- channels: each `label`, `unit=microvolts`, `type=EEG`, `scaling_factor=1`
+- `cap`: `name=easycap-M1`, `labelscheme=10-20`
+- `adc_div`: `7.8` if `eegResolutionBits >= 16` else `1.95`
+- `adc_scale_note`: Mode-7 16-bit default text (exact string from emotiv-lsl)
+- `eeg_layout`: exact emotiv-lsl Mode-7 layout string
+- then device desc + common + phopylslhelper
+
+**eQuality** (`get_lsl_outlet_electrode_quality_stream_info`):
+
+- channels: `qAF3..qAF4`, `unit=cq`, `type=CQ`, `scaling_factor=1`
+- `cap`: same easycap-M1 / 10-20
+- `cq_note`: exact Mode-7 demux note string from emotiv-lsl
+- then device desc + common + phopylslhelper
+
+**Motion** (`get_lsl_outlet_motion_stream_info`):
+
+- type **`SIGNAL`** (not Accelerometer)
+- channels with per-group metadata:
+  - Q0–Q3: `unit=normalized`, `type=QUAT`, `scaling_factor=16384`
+  - AccX–Z: `unit=g`, `type=ACC`, `scaling_factor=8191`
+  - MagX–Z: `unit=uT`, `type=MAG`, `scaling_factor=6`
+- `motion_layout`: `Epoc X USB 32B encrypted type 0x20 (20B BE int16 + 12B pad): Q/ACC/MAG ({headband})`
+- `headband_position`: `top` / `back` from settings
+- then device desc + common + phopylslhelper
 
 ```mermaid
-flowchart LR
-  subgraph labPath [LabRecorder path]
-    EmotivLsl["emotiv-lsl outlets"] -->|"desc/phopylslhelper"| LabRec[LabRecorder]
-    LabRec --> XdfGood["recording.xdf with sync"]
-  end
-  subgraph flutterPath [Flutter path today]
-    XdfSink["XdfSink._streamHeaderXml"] -->|"desc/channels only"| XdfBad["recording.xdf"]
-  end
-  XdfGood --> PhoOK[PhoOfflineEEG loads]
-  XdfBad --> PhoFail["missing stream start custom metadata"]
+flowchart TB
+  sync["Capture stream_start once"] --> builder["EmotivLslOutletMeta builder"]
+  identity["DeviceIdentity + HeadsetConfig + headband"] --> builder
+  builder --> eegXml["EEG StreamHeader XML"]
+  builder --> cqXml["eQuality StreamHeader XML"]
+  builder --> motionXml["Motion StreamHeader XML"]
+  eegXml --> xdf["recording.xdf"]
+  cqXml --> xdf
+  motionXml --> xdf
+  builder --> lsl["LslSink outlet desc when LSL enabled"]
 ```
-
-## Clock domain (important)
-
-XDF sample timestamps are `receiveMonoUs / 1e6`, and `receiveMonoUs` is set from `DateTime.now().microsecondsSinceEpoch` in [`acquisition_session._enqueueRaw`](lib/acquisition/acquisition_session.dart) — i.e. **Unix epoch seconds**, not a true LSL `local_clock()`.
-
-PhoOfflineEEG converts with:
-`unix = stream_start_datetime + (ts - stream_start_lsl_local_offset_seconds)`.
-
-So at header-write time, capture one sync point used by all three streams:
-
-- `stream_start_datetime` = UTC wall clock, formatted with `readable_dt_str`
-- `stream_start_lsl_local_offset_seconds` = that same moment as `microsecondsSinceEpoch / 1e6` (same domain as sample timestamps)
-
-That makes the conversion identity to within the whole-second truncation of `readable_dt_str` (same precision as LabRecorder/emotiv-lsl).
 
 ## Implementation
 
-**File:** [`lib/sinks/xdf_sink.dart`](lib/sinks/xdf_sink.dart)
+### 1. Shared builder module
 
-1. Add a small `readableDtStr(DateTime utc)` helper matching Python `%Y-%m-%d %I:%M:%S %p` (zero-padded 01–12 hour, `AM`/`PM`, UTC).
-2. In `startSession`, before writing headers, capture once:
-   - `final syncWall = DateTime.now().toUtc();`
-   - `final syncOffsetSec = syncWall.microsecondsSinceEpoch / 1e6;`
-3. Extend `_streamHeaderXml` to accept those values and emit under `<desc>`:
+Add something like [`lib/sinks/emotiv_lsl_outlet_meta.dart`](lib/sinks/emotiv_lsl_outlet_meta.dart) (name flexible) that owns:
 
-```xml
-<desc>
-  <channels>...</channels>
-  <phopylslhelper>
-    <version>1.0.3</version>
-    <stream_start_datetime>...</stream_start_datetime>
-    <stream_start_lsl_local_offset_seconds>...</stream_start_lsl_local_offset_seconds>
-  </phopylslhelper>
-</desc>
-```
+- Constants: manufacturer `emotiv_lsl`, app version `0.1.4`, phopylslhelper version `1.0.3`, device_name `Emotiv Epoc X`, KeyModel `8`, exact note/layout strings copied from emotiv-lsl
+- `readableDtStr(DateTime utc)` matching Python
+- `lslSourceId(Uint8List keyBytes)` → `Emotiv Epoc X_8_<lowercase_hex>`
+- `StreamStartSync` capture helper (`datetime` + `offsetSeconds`)
+- `buildEegInfoXml(...)`, `buildQualityInfoXml(...)`, `buildMotionInfoXml(...)` returning full `<?xml…><info>…</info>` strings (or desc-only + callers fill top-level — prefer **full info XML** so XDF and tests share one shape)
+- Inputs: sourceId, hostname, rates, channel labels already in [`samples.dart`](lib/domain/samples.dart), sync point, headband, adc_div / firmware / serials / crypto_version
 
-Pass the same sync pair into EEG, eQuality, and Motion headers (mirrors near-simultaneous outlet creation).
+Keep XML escaping safe for text fields (serials/notes are ASCII today).
 
-**Tests:** [`test/xdf_sink_test.dart`](test/xdf_sink_test.dart)
+### 2. Wire [`XdfSink`](lib/sinks/xdf_sink.dart)
 
-After writing/closing `recording.xdf`, assert each StreamHeader XML contains:
+- Expand `startSession` args: identity/key bytes (or precomputed sourceId), `HeadsetConfig` (or adc/fw/serial fields), `HeadbandPosition`
+- Replace `_streamHeaderXml` with shared builders
+- Motion stream type → `SIGNAL`
+- Use emotiv-lsl `source_id` scheme (stop using BLE remoteId for XDF headers)
+- Capture one sync point before writing the three headers
 
-- `<phopylslhelper>`
-- `<stream_start_datetime>`
-- `<stream_start_lsl_local_offset_seconds>`
-- `<version>1.0.3</version>`
+### 3. Wire [`LslSink`](lib/sinks/lsl_sink.dart)
 
-Optionally assert datetime string matches the `YYYY-MM-DD HH:MM:SS AM|PM` pattern.
+Same metadata via liblsl `description` XML tree (or generate XML and apply child values equivalently) so live outlets match when LSL is re-enabled. Use same source_id / Motion `SIGNAL` / phopylslhelper / device fields. Keep behind existing feature flag; still implement now so both sinks stay aligned.
+
+### 4. Wire [`acquisition_session.dart`](lib/acquisition/acquisition_session.dart)
+
+Both prepare and split XDF (and LSL) start calls pass `_identity`, `_headsetConfig`, `_settings.headbandPosition` instead of only `device.remoteId.str`.
+
+### 5. Tests
+
+[`test/xdf_sink_test.dart`](test/xdf_sink_test.dart) (+ small unit test for the builder if helpful):
+
+For each of the three StreamHeaders, assert presence/values of:
+
+- name/type/source_id pattern `Emotiv Epoc X_8_`
+- manufacturer / version / description
+- `phopylslhelper` version + `stream_start_datetime` + `stream_start_lsl_local_offset_seconds` (datetime regex `^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} (AM|PM)$`)
+- EEG: `scaling_factor`, `cap`, `adc_div`, `adc_scale_note`, `eeg_layout`, device fields
+- CQ: `cq_note`, `cap`, CQ channel labels
+- Motion: type `SIGNAL`, QUAT/ACC/MAG units+scaling, `motion_layout`, `headband_position`
 
 ## Out of scope
 
-- LSL outlet `desc` in [`lsl_sink.dart`](lib/sinks/lsl_sink.dart) (feature-flagged off; not what PhoOfflineEEG is reading here).
-- Extra emotiv_lsl fields (`manufacturer`, channel `scaling_factor`, etc.) — not required for this parse failure.
+- `recording_start_*` keys (not present on emotiv-lsl outlet creation)
+- Changing PhoOfflineEEG itself
+- Re-enabling the LSL feature flag (builder wired; flag stays as-is)
 
 ## Verify
 
-1. Run `flutter test test/xdf_sink_test.dart`.
-2. Record a short session with XDF enabled; confirm StreamHeaders contain `phopylslhelper` (e.g. via existing package reader or strings).
-3. Re-run the same PhoOfflineEEG session import; full-data load should proceed past the previous error.
+1. `flutter test test/xdf_sink_test.dart` (and any new builder test)
+2. Short live XDF recording → headers contain full emotiv-lsl desc
+3. PhoOfflineEEG import of that `recording.xdf` proceeds past stream-start metadata requirement

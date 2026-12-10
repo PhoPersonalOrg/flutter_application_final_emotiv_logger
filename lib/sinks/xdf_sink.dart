@@ -1,11 +1,14 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:xdf/xdf.dart';
 
 import '../app/settings.dart';
+import '../decode/crypto_codec.dart';
+import '../decode/headset_config.dart';
 import '../domain/acquisition_health.dart';
 import '../domain/samples.dart';
+import 'emotiv_lsl_outlet_meta.dart';
 import 'lsl_sink.dart';
 import 'sample_hub.dart';
 
@@ -14,8 +17,8 @@ const Duration xdfOffsetInterval = Duration(seconds: 5);
 const Duration xdfBoundaryInterval = Duration(seconds: 10);
 
 /// Writes `recording.xdf` into an existing session directory with the same
-/// three streams LabRecorder would capture from [LslSink] outlets:
-/// `Epoc X` (EEG), `Epoc X eQuality` (Raw), `Epoc X Motion` (Accelerometer).
+/// three streams LabRecorder would capture from emotiv-lsl outlets:
+/// `Epoc X` (EEG), `Epoc X eQuality` (Raw), `Epoc X Motion` (SIGNAL).
 class XdfSink {
   XdfSink({
     required this.hub,
@@ -64,10 +67,14 @@ class XdfSink {
   Future<void> startSession({
     required bool enabled,
     required String? sessionDir,
-    required String sourceId,
+    required Uint8List keyBytes,
+    required String btKeyHex,
+    required HeadsetConfig headsetConfig,
+    required bool isV4,
+    HeadbandPosition headbandPosition = HeadbandPosition.top,
     String hostname = AppSettings.defaultHostname,
-    double eegRateHz = EegSample.nominalRateHz,
-    double motionRateHz = MotionSample.nominalRateHz,
+    double? eegRateHz,
+    double? motionRateHz,
   }) async {
     await stop();
     if (!enabled) {
@@ -90,6 +97,9 @@ class XdfSink {
     }
 
     final effectiveHostname = resolveLslHostname(hostname);
+    final effectiveEegHz = eegRateHz ?? headsetConfig.eegRateHz.toDouble();
+    final effectiveMotionHz =
+        motionRateHz ?? headsetConfig.memsRateHz.toDouble();
     // Uncompressed `.xdf` only — `.xdfz` buffers until close and is not
     // crash-survivable for live capture.
     final path = '$sessionDir/recording.xdf';
@@ -101,60 +111,43 @@ class XdfSink {
 
       _eegId = 1;
       _qualityId = 2;
-      _motionId = motionRateHz > 0 ? 3 : null;
+      _motionId = effectiveMotionHz > 0 ? 3 : null;
 
-      writer.writeStreamHeader(
-        _eegId!,
-        _streamHeaderXml(
-          name: 'Epoc X',
-          type: 'EEG',
-          channelCount: EegSample.channelCount,
-          nominalSrate: eegRateHz,
-          channelFormat: 'float32',
-          sourceId: sourceId,
-          hostname: effectiveHostname,
-          labels: EegSample.channelNames,
-          unit: 'microvolts',
-          channelType: 'EEG',
+      final sync = StreamStartSync.capture();
+      final ctx = EmotivLslOutletContext(
+        sourceId: EmotivLslOutletMeta.lslSourceId(keyBytes),
+        hostname: effectiveHostname,
+        sync: sync,
+        device: EmotivLslDeviceDesc.fromSession(
+          btKeyHex: btKeyHex,
+          config: headsetConfig,
+          isV4: isV4,
         ),
+        headband: headbandPosition,
+        eegRateHz: effectiveEegHz,
+        motionRateHz: effectiveMotionHz,
+        adcDiv: EmotivLslOutletMeta.adcDivForResolution(
+          headsetConfig.eegResolutionBits,
+        ),
+        createdAt: sync.lslLocalOffsetSeconds,
       );
+
+      writer.writeStreamHeader(_eegId!, EmotivLslOutletXml.buildEegInfoXml(ctx));
       writer.writeStreamHeader(
         _qualityId!,
-        _streamHeaderXml(
-          name: EegSample.qualityStreamName,
-          type: EegSample.qualityStreamType,
-          channelCount: EegSample.channelCount,
-          nominalSrate: eegRateHz,
-          channelFormat: 'float32',
-          sourceId: sourceId,
-          hostname: effectiveHostname,
-          labels: EegSample.qualityChannelNames,
-          unit: 'cq',
-          channelType: 'CQ',
-        ),
+        EmotivLslOutletXml.buildQualityInfoXml(ctx),
       );
       if (_motionId != null) {
         writer.writeStreamHeader(
           _motionId!,
-          _streamHeaderXml(
-            name: 'Epoc X Motion',
-            type: 'Accelerometer',
-            channelCount: MotionSample.channelCount,
-            nominalSrate: motionRateHz,
-            channelFormat: 'float32',
-            sourceId: sourceId,
-            hostname: effectiveHostname,
-            labels: MotionSample.channelNames,
-            unit: 'raw',
-            channelType: 'Accelerometer',
-          ),
+          EmotivLslOutletXml.buildMotionInfoXml(ctx),
         );
       }
 
-      _eegTs = TimestampCompressor(nominalSrate: eegRateHz);
-      _qualityTs = TimestampCompressor(nominalSrate: eegRateHz);
-      _motionTs = motionRateHz > 0
-          ? TimestampCompressor(nominalSrate: motionRateHz)
+      _eegTs = TimestampCompressor(nominalSrate: effectiveEegHz);
+      _qualityTs = TimestampCompressor(nominalSrate: effectiveEegHz);
+      _motionTs = effectiveMotionHz > 0
+          ? TimestampCompressor(nominalSrate: effectiveMotionHz)
           : null;
 
       _active = true;
@@ -167,7 +160,7 @@ class XdfSink {
         (h) => h.copyWith(
           xdfPath: path,
           xdfMessage:
-              'XDF writing to $path (${eegRateHz.toStringAsFixed(0)}/${motionRateHz.toStringAsFixed(0)} Hz)',
+              'XDF writing to $path (${effectiveEegHz.toStringAsFixed(0)}/${effectiveMotionHz.toStringAsFixed(0)} Hz)',
         ),
       );
     } catch (e) {
@@ -392,54 +385,5 @@ class XdfSink {
     _qualityOffsets.clear();
     _motionOffsets.clear();
     _path = null;
-  }
-
-  String _streamHeaderXml({
-    required String name,
-    required String type,
-    required int channelCount,
-    required double nominalSrate,
-    required String channelFormat,
-    required String sourceId,
-    required String hostname,
-    required List<String> labels,
-    required String unit,
-    required String channelType,
-  }) {
-    final uid = _syntheticUid(name, sourceId);
-    final createdAt = DateTime.now().microsecondsSinceEpoch / 1e6;
-    final channels = StringBuffer();
-    for (final label in labels) {
-      channels.write(
-        '<channel><label>$label</label><unit>$unit</unit><type>$channelType</type></channel>',
-      );
-    }
-    return '<?xml version="1.0"?>'
-        '<info>'
-        '<name>$name</name>'
-        '<type>$type</type>'
-        '<channel_count>$channelCount</channel_count>'
-        '<nominal_srate>$nominalSrate</nominal_srate>'
-        '<channel_format>$channelFormat</channel_format>'
-        '<source_id>$sourceId</source_id>'
-        '<uid>$uid</uid>'
-        '<session_id>default</session_id>'
-        '<hostname>$hostname</hostname>'
-        '<created_at>$createdAt</created_at>'
-        '<version>1.0</version>'
-        '<desc><channels>${channels.toString()}</channels></desc>'
-        '</info>';
-  }
-
-  String _syntheticUid(String name, String sourceId) {
-    final seed = '$name|$sourceId|${DateTime.now().microsecondsSinceEpoch}';
-    final rnd = Random(seed.hashCode);
-    final bytes = List<int>.generate(16, (_) => rnd.nextInt(256));
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
-    final h = bytes.map(hex).join();
-    return '${h.substring(0, 8)}-${h.substring(8, 12)}-'
-        '${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
   }
 }
