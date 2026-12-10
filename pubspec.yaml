@@ -46,6 +46,8 @@ dependencies:
     path: packages/liblsl
   xdf:
     path: packages/xdf
+  timeline_tracks:
+    path: packages/timeline_tracks
   flutter_riverpod: ^3.5.0
   riverpod: ^3.5.0
   nsd: ^5.0.1
