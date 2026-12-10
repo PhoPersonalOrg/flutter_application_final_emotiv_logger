@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../acquisition/acquisition_feature_flags.dart';
 import '../plot/offline/offline_eeg_timeline.dart';
 import '../sessions/dropbox_sync.dart';
 import '../sessions/server_bookmark.dart';
@@ -193,12 +194,16 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
                 leading: const Icon(Icons.show_chart),
                 title: const Text('Review EEG…'),
                 subtitle: Text(
-                  session.isActive
-                      ? 'Disabled while recording'
-                      : 'Offline overview + detail (no SampleHub)',
+                  !AcquisitionFeatureFlags.offlineTimeline
+                      ? 'Temporarily unavailable (compile-time kill switch)'
+                      : session.isActive
+                          ? 'Disabled while recording'
+                          : 'Offline overview + detail (no SampleHub)',
                 ),
-                enabled: !session.isActive,
+                enabled: AcquisitionFeatureFlags.offlineTimeline &&
+                    !session.isActive,
                 onTap: () {
+                  if (!AcquisitionFeatureFlags.offlineTimeline) return;
                   Navigator.pop(ctx);
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
