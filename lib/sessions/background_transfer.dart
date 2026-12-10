@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../app/providers.dart';
+import 'dropbox_background_upload.dart';
 import 'dropbox_config.dart';
 import 'server_bookmark.dart';
 import 'session_transfer.dart';
@@ -156,6 +158,9 @@ class BackgroundTransferNotifier extends Notifier<BackgroundTransferState> {
   void cancelActive() {
     _queue.clear();
     _cancelCurrent = true;
+    if (Platform.isIOS || Platform.isAndroid) {
+      unawaited(DropboxBackgroundUploader().cancelActive());
+    }
     if (state.isRunning) {
       state = state.copyWith(queuedJobs: 0);
     }

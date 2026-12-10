@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../acquisition/acquisition_feature_flags.dart';
+import '../sessions/background_transfer.dart';
+import 'background_transfer_banner.dart';
 import 'desktop_tray.dart';
 import 'home_page.dart';
 import 'providers.dart';
@@ -51,12 +53,35 @@ class _RootShellState extends ConsumerState<RootShell> {
         );
       });
     }
+
+    final transferState = ref.watch(backgroundTransferProvider);
+    ref.listen<BackgroundTransferState>(backgroundTransferProvider,
+        (prev, next) {
+      final report = next.lastReport;
+      if (report != null && !identical(prev?.lastReport, report) && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(report.summaryLine())),
+        );
+      }
+    });
+
     return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: const [
-          HomePage(),
-          SessionsPage(),
+      body: Column(
+        children: [
+          if (transferState.hasVisibleBanner)
+            SafeArea(
+              bottom: false,
+              child: BackgroundTransferBanner(state: transferState),
+            ),
+          Expanded(
+            child: IndexedStack(
+              index: _index,
+              children: const [
+                HomePage(),
+                SessionsPage(),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(

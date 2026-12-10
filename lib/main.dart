@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:background_downloader/background_downloader.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,7 @@ import 'app/desktop_tray.dart';
 import 'app/root_shell.dart';
 import 'app/save_directory_access.dart';
 import 'app/settings.dart';
+import 'sessions/dropbox_background_upload.dart';
 import 'sessions/dropbox_sync.dart';
 import 'sessions/session_recovery.dart';
 
@@ -23,6 +25,26 @@ Future<void> main() async {
     await DesktopTrayController.instance.ensureInitialized();
   }
   await BackgroundDisconnectNotifications.instance.ensureInitialized();
+  // Reconcile Dropbox (and other) background transfers completed while suspended.
+  if (Platform.isIOS || Platform.isAndroid) {
+    await FileDownloader().start(autoCleanDatabase: true);
+    FileDownloader().configureNotificationForGroup(
+      DropboxBackgroundUploader.group,
+      running: const TaskNotification(
+        'Uploading to Dropbox',
+        '{displayName}',
+      ),
+      complete: const TaskNotification(
+        'Dropbox upload complete',
+        '{displayName}',
+      ),
+      error: const TaskNotification(
+        'Dropbox upload failed',
+        '{displayName}',
+      ),
+      progressBar: true,
+    );
+  }
   await DropboxSync.initIfConfigured();
   // Re-enter sandbox access for the picked save folder before recovery/UI.
   if (Platform.isMacOS) {

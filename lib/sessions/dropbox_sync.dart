@@ -2,32 +2,53 @@ import 'dart:io';
 
 import 'package:dropbox_client/dropbox_client.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart' as p;
 
+import 'dropbox_background_upload.dart';
 import 'dropbox_config.dart';
 import 'session_transfer.dart';
 
 typedef DropboxRawUploadFn = Future<void> Function(
-  String localFilePath,
-  String remotePath,
-  void Function(int bytesSent, int bytesTotal) onProgress,
+    String localFilePath,
+    String remotePath,
+    void Function(int bytesSent, int bytesTotal) onProgress,
 );
+
+/// Injected batch uploader used by tests; production uses [DropboxBackgroundUploader].
+typedef DropboxPendingBatchUploader = Future<List<TransferItemFailure>> Function({
+  required List<DropboxPendingFile> files,
+  TransferProgressCallback? onProgress,
+  bool Function()? isCancelled,
+});
 
 /// Dropbox App Folder auth + session upload (PKCE, no app secret).
 ///
 /// Local session files are strictly read-only and always kept on device.
+/// On iOS/Android, finished-session batch uploads use native background
+/// URLSession / WorkManager transfers so they continue under lock.
 class DropboxSync {
   DropboxSync({
     FlutterSecureStorage? secureStorage,
     DropboxRawUploadFn? rawUpload,
     Future<void> Function()? ensureReadyOverride,
+    DropboxPendingBatchUploader? backgroundBatchUploader,
+    DropboxBackgroundUploader? backgroundUploader,
+    Future<Map<String, int>> Function(String remoteSession)? remoteFileSizes,
   })  : _secure = secureStorage ??
             const FlutterSecureStorage(aOptions: AndroidOptions()),
         _rawUpload = rawUpload,
-        _ensureReadyOverride = ensureReadyOverride;
+        _ensureReadyOverride = ensureReadyOverride,
+        _backgroundBatchUploader = backgroundBatchUploader,
+        _backgroundUploader = backgroundUploader,
+        _remoteFileSizesOverride = remoteFileSizes;
 
   final FlutterSecureStorage _secure;
   final DropboxRawUploadFn? _rawUpload;
   final Future<void> Function()? _ensureReadyOverride;
+  final DropboxPendingBatchUploader? _backgroundBatchUploader;
+  final DropboxBackgroundUploader? _backgroundUploader;
+  final Future<Map<String, int>> Function(String remoteSession)?
+      _remoteFileSizesOverride;
 
   static const _credentialsKey = 'acq.v1.dropbox.pkceCredentials';
   static const defaultRemoteRoot = 'EmotivSessions';
@@ -160,28 +181,237 @@ class DropboxSync {
     );
   }
 
-  /// Uploads several sessions sequentially in the background, continuing across
-  /// remaining files and sessions when errors occur and never deleting local files.
+  /// Uploads several sessions, continuing across remaining files and sessions
+  /// when errors occur and never deleting local files.
+  ///
+  /// On iOS/Android (unless a [DropboxRawUploadFn] test override is set), all
+  /// pending files are enqueued as native background uploads so the OS can
+  /// finish the batch while the app is locked or suspended.
   Future<BatchTransferReport> uploadSessions(
     List<String> sessionPaths, {
     String remoteRoot = defaultRemoteRoot,
     TransferProgressCallback? onProgress,
     bool Function()? isCancelled,
   }) async {
+    final useBackground = _rawUpload == null &&
+        (_backgroundBatchUploader != null ||
+            _backgroundUploader != null ||
+            Platform.isIOS ||
+            Platform.isAndroid);
+    final report = useBackground
+        ? await _uploadSessionsBackground(
+            sessionPaths,
+            remoteRoot: remoteRoot,
+            onProgress: onProgress,
+            isCancelled: isCancelled,
+          )
+        : await _uploadSessionsSequential(
+            sessionPaths,
+            remoteRoot: remoteRoot,
+            onProgress: onProgress,
+            isCancelled: isCancelled,
+          );
+    lastError = report.hasFailures ? report.failures.first.label : null;
+    return report;
+  }
+
+  Future<BatchTransferReport> _uploadSessionsSequential(
+    List<String> sessionPaths, {
+    required String remoteRoot,
+    TransferProgressCallback? onProgress,
+    bool Function()? isCancelled,
+  }) {
     final adapter = _DropboxBatchAdapter(
       ensureReady: _ensureBackgroundReady,
       remoteRoot: _normalizeRemoteRoot(remoteRoot),
       rawUpload: _rawUpload ?? _defaultDropboxUpload,
+      remoteFileSizesFn: _remoteFileSizesOverride,
     );
-    final report = await SessionTransfer.runResilientBatch(
+    return SessionTransfer.runResilientBatch(
       destinationLabel: 'Dropbox',
       sessionPaths: sessionPaths,
       adapter: adapter,
       onProgress: onProgress,
       isCancelled: isCancelled,
     );
-    lastError = report.hasFailures ? report.failures.first.label : null;
-    return report;
+  }
+
+  /// Plans the batch (list + skip-by-size), then enqueues every pending file
+  /// as a native background upload so iOS can continue under lock.
+  Future<BatchTransferReport> _uploadSessionsBackground(
+    List<String> sessionPaths, {
+    required String remoteRoot,
+    TransferProgressCallback? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final root = _normalizeRemoteRoot(remoteRoot);
+    final succeeded = <String>[];
+    final failures = <TransferItemFailure>[];
+    final pending = <DropboxPendingFile>[];
+    final sessionHadWork = <String, bool>{};
+    var cancelled = false;
+
+    try {
+      await _ensureBackgroundReady();
+    } catch (e) {
+      return BatchTransferReport(
+        destinationLabel: 'Dropbox',
+        totalSessions: sessionPaths.length,
+        succeededSessions: const [],
+        failures: [
+          TransferItemFailure(sessionFolder: 'Dropbox', error: '$e'),
+        ],
+      );
+    }
+
+    for (final sessionPath in sessionPaths) {
+      if (isCancelled != null && isCancelled()) {
+        cancelled = true;
+        break;
+      }
+      final folderName = p.basename(sessionPath);
+      sessionHadWork[folderName] = false;
+
+      List<File> files;
+      try {
+        final dir = Directory(sessionPath);
+        if (!await dir.exists()) {
+          throw StateError('Session folder missing: $sessionPath');
+        }
+        files = await _listSessionFiles(sessionPath);
+        if (files.isEmpty) {
+          throw StateError('Session folder is empty: $sessionPath');
+        }
+      } catch (e) {
+        failures.add(
+          TransferItemFailure(sessionFolder: folderName, error: '$e'),
+        );
+        onProgress?.call(
+          TransferProgress(
+            sessionFolder: folderName,
+            fileName: '',
+            fileIndex: 0,
+            fileCount: 0,
+            bytesSent: 0,
+            bytesTotal: 0,
+            error: '$e',
+          ),
+        );
+        continue;
+      }
+
+      final remoteSession =
+          root.isEmpty ? '/$folderName' : '/$root/$folderName';
+      Map<String, int> remoteSizes = const {};
+      try {
+        remoteSizes = _remoteFileSizesOverride != null
+            ? await _remoteFileSizesOverride(remoteSession)
+            : await _remoteFileSizes(remoteSession);
+      } catch (_) {
+        remoteSizes = const {};
+      }
+
+      var fileIndex = 0;
+      for (final file in files) {
+        if (isCancelled != null && isCancelled()) {
+          cancelled = true;
+          break;
+        }
+        fileIndex++;
+        final name = p.basename(file.path);
+        final length = await file.length();
+        if (shouldSkipIdenticalRemoteFile(
+          localBytes: length,
+          remoteBytes: remoteSizes[name],
+        )) {
+          onProgress?.call(
+            TransferProgress(
+              sessionFolder: folderName,
+              fileName: name,
+              fileIndex: fileIndex,
+              fileCount: files.length,
+              bytesSent: length,
+              bytesTotal: length,
+              skipped: true,
+            ),
+          );
+          continue;
+        }
+        sessionHadWork[folderName] = true;
+        pending.add(
+          DropboxPendingFile(
+            localPath: file.path,
+            remotePath: '$remoteSession/$name',
+            sessionFolder: folderName,
+            fileName: name,
+            length: length,
+            fileIndex: fileIndex,
+            fileCount: files.length,
+          ),
+        );
+      }
+      if (cancelled) break;
+
+      // Sessions with nothing left to upload (all skipped) count as success.
+      if (sessionHadWork[folderName] != true &&
+          !failures.any((f) => f.sessionFolder == folderName)) {
+        succeeded.add(folderName);
+      }
+    }
+
+    if (cancelled) {
+      return BatchTransferReport(
+        destinationLabel: 'Dropbox',
+        totalSessions: sessionPaths.length,
+        succeededSessions: succeeded,
+        failures: failures,
+        cancelled: true,
+      );
+    }
+
+    if (pending.isNotEmpty) {
+      final uploader = _backgroundBatchUploader ??
+          (_backgroundUploader ?? DropboxBackgroundUploader()).uploadAll;
+      try {
+        final uploadFailures = await uploader(
+          files: pending,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
+        );
+        failures.addAll(uploadFailures);
+      } on TransferCancelled {
+        cancelled = true;
+      }
+    }
+
+    final failedSessions = {
+      for (final f in failures) f.sessionFolder,
+    };
+    for (final entry in sessionHadWork.entries) {
+      if (entry.value &&
+          !failedSessions.contains(entry.key) &&
+          !succeeded.contains(entry.key)) {
+        succeeded.add(entry.key);
+      }
+    }
+
+    return BatchTransferReport(
+      destinationLabel: 'Dropbox',
+      totalSessions: sessionPaths.length,
+      succeededSessions: succeeded,
+      failures: failures,
+      cancelled: cancelled,
+    );
+  }
+
+  static Future<List<File>> _listSessionFiles(String sessionPath) async {
+    final dir = Directory(sessionPath);
+    final out = <File>[];
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is File) out.add(entity);
+    }
+    out.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+    return out;
   }
 
   static Future<void> _defaultDropboxUpload(
@@ -269,11 +499,14 @@ class _DropboxBatchAdapter implements BatchRemoteAdapter {
     required this.ensureReady,
     required this.remoteRoot,
     required this.rawUpload,
+    this.remoteFileSizesFn,
   });
 
   final Future<void> Function() ensureReady;
   final String remoteRoot;
   final DropboxRawUploadFn rawUpload;
+  final Future<Map<String, int>> Function(String remoteSession)?
+      remoteFileSizesFn;
 
   bool _ready = false;
 
@@ -294,7 +527,11 @@ class _DropboxBatchAdapter implements BatchRemoteAdapter {
       await ensureReady();
       _ready = true;
     }
-    return DropboxSync._remoteFileSizes(_remoteSessionPath(folderName));
+    final remoteSession = _remoteSessionPath(folderName);
+    if (remoteFileSizesFn != null) {
+      return remoteFileSizesFn!(remoteSession);
+    }
+    return DropboxSync._remoteFileSizes(remoteSession);
   }
 
   @override
