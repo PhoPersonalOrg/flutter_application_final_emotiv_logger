@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:background_downloader/background_downloader.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -70,10 +71,19 @@ class EmotivAcquisitionApp extends StatelessWidget {
     return MaterialApp(
       navigatorKey: appNavigatorKey,
       title: 'Emotiv Acquisition',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF6B3A2E)),
         useMaterial3: true,
       ),
+      builder: kReleaseMode
+          ? null
+          : (context, child) => Banner(
+                message: 'DEV',
+                location: BannerLocation.topEnd,
+                color: Colors.deepOrange,
+                child: child!,
+              ),
       home: const RootShell(),
     );
   }
