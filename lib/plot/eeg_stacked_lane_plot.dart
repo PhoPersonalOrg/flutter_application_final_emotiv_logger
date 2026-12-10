@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../domain/samples.dart';
 import 'live_eeg_ring_buffer.dart';
+import 'plot_downsample.dart';
+import 'plot_isolation.dart';
 
 /// 14-channel stacked raw EEG strip modeled after pyPhoTimeline's
 /// `EEGPlotDetailRenderer` (`ChannelNormalizationMode.INDIVIDUAL`).
@@ -163,10 +165,12 @@ class _EegStackedLanePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final sw = Stopwatch()..start();
     final laneCount = channelNames.length;
     if (laneCount == 0 ||
         size.width <=
             EegStackedLanePlot.labelGutterWidth + EegStackedLanePlot.rightPad) {
+      PlotPaintBudget.record('EegStackedLanePlot', sw.elapsedMicroseconds);
       return;
     }
 
@@ -233,7 +237,7 @@ class _EegStackedLanePainter extends CustomPainter {
         ),
       );
       textPainter.layout(maxWidth: EegStackedLanePlot.labelGutterWidth - 4);
-      textPainter.paint(
+          textPainter.paint(
         canvas,
         Offset(
           EegStackedLanePlot.labelGutterWidth - textPainter.width - 4,
@@ -256,6 +260,7 @@ class _EegStackedLanePainter extends CustomPainter {
         color: color,
       );
     }
+    PlotPaintBudget.record('EegStackedLanePlot', sw.elapsedMicroseconds);
   }
 
   /// Vertical bars at absolute times relative to now (`t = 0` at newest).
@@ -368,28 +373,29 @@ class _EegStackedLanePainter extends CustomPainter {
     }
 
     final dx = width / (n - 1);
-    final path = Path();
-    var started = false;
-
-    for (var i = 0; i < n; i++) {
-      final v = series[i];
-      if (!v.isFinite) {
-        started = false;
+    // pyPhoTimeline parity: one Path per finite segment so CQ gaps stay broken.
+    for (final seg in finiteSegments1d(series, n)) {
+      final segLen = seg.end - seg.start;
+      if (segLen == 1) {
+        final v = series[seg.start];
+        final norm = span <= 1e-9 ? 0.5 : ((v - vMin) / span).clamp(0.0, 1.0);
+        final x = left + seg.start * dx;
+        final y = innerTop + innerHeight * (1.0 - norm);
+        canvas.drawCircle(Offset(x, y), 1.1, wavePaint);
         continue;
       }
-      // INDIVIDUAL min-max normalization into [0, 1] (inverted for screen Y).
-      final norm = span <= 1e-9 ? 0.5 : ((v - vMin) / span).clamp(0.0, 1.0);
-      final x = left + i * dx;
-      final y = innerTop + innerHeight * (1.0 - norm);
-      if (!started) {
-        path.moveTo(x, y);
-        started = true;
-      } else {
-        path.lineTo(x, y);
+      final path = Path();
+      for (var i = seg.start; i < seg.end; i++) {
+        final v = series[i];
+        final norm = span <= 1e-9 ? 0.5 : ((v - vMin) / span).clamp(0.0, 1.0);
+        final x = left + i * dx;
+        final y = innerTop + innerHeight * (1.0 - norm);
+        if (i == seg.start) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
       }
-    }
-
-    if (started) {
       canvas.drawPath(path, wavePaint);
     }
   }

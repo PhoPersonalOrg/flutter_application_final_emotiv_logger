@@ -30,6 +30,7 @@ void main() {
       networkPort: 1234,
       dropboxLiveSync: false,
       dropboxRemoteRoot: 'LabUploads',
+      livePlotsEnabled: false,
     );
     expect(next.lslEnabled, isFalse);
     expect(next.xdfEnabled, isFalse);
@@ -40,6 +41,7 @@ void main() {
     expect(next.networkPort, 1234);
     expect(next.dropboxLiveSync, isFalse);
     expect(next.dropboxRemoteRoot, 'LabUploads');
+    expect(next.livePlotsEnabled, isFalse);
     expect(NetworkProtocolX.fromStorage('tcp'), NetworkProtocol.tcp);
     expect(NetworkProtocolX.fromStorage(null), NetworkProtocol.udp);
 
@@ -49,6 +51,7 @@ void main() {
     expect(loaded.headbandPosition, HeadbandPosition.back);
     expect(loaded.hostname, 'LabPhone');
     expect(loaded.xdfEnabled, isFalse);
+    expect(loaded.livePlotsEnabled, isFalse);
   });
 
   test('platformDefaultHostname prefers system hostname on desktop', () {

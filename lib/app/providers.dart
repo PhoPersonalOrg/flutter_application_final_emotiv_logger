@@ -6,6 +6,8 @@ import '../acquisition/acquisition_session.dart';
 import '../acquisition/background_disconnect_alert.dart';
 import '../domain/acquisition_state.dart';
 import '../plot/live_eeg_ring_buffer.dart';
+import '../plot/plot_isolation.dart';
+import '../plot/plot_prep_pipeline.dart';
 import '../sessions/background_transfer.dart';
 import '../sessions/bookmark_store.dart';
 import '../sessions/dropbox_sync.dart';
@@ -98,7 +100,8 @@ final acquisitionStateProvider = StreamProvider<AcquisitionState>((ref) {
 });
 
 /// Live EEG/CQ plot controller: drains SampleHub into a history ring, emits
-/// coalesced (<=20 Hz) viewport snapshots, and owns follow-live / scrub state.
+/// coalesced (<=20 Hz) viewport snapshots via [PlotPrepPipeline], and owns
+/// follow-live / scrub state. See `lib/plot/plot_isolation.dart`.
 final liveEegPlotProvider =
     NotifierProvider<LiveEegPlotNotifier, LiveEegPlotUiState>(
   LiveEegPlotNotifier.new,
@@ -113,35 +116,58 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
   static const _frameInterval = Duration(milliseconds: 50); // 20 Hz max
 
   late final LiveEegRingBuffer _ring;
+  PlotPrepPipeline? _prep;
   Timer? _flushTimer;
   StreamSubscription<void>? _uiSub;
   StreamSubscription<AcquisitionState>? _stateSub;
+  StreamSubscription<LiveEegPlotSnapshot>? _prepSub;
   bool _dirty = false;
   bool _followingLive = true;
+  bool _plotsEnabled = true;
+  int _appliedRevision = 0;
+  int _lastPrepMicros = 0;
+  LiveEegPlotSnapshot _latestSnap = LiveEegPlotSnapshot.empty;
 
   /// Absolute exclusive end index of the visible window when not following.
   int _frozenViewEndAbsolute = 0;
 
   @override
   LiveEegPlotUiState build() {
-    // Cancel prior listeners if Riverpod rebuilds this notifier.
     _flushTimer?.cancel();
     _flushTimer = null;
     final priorUi = _uiSub;
     final priorState = _stateSub;
+    final priorPrep = _prepSub;
+    final priorPipeline = _prep;
     _uiSub = null;
     _stateSub = null;
+    _prepSub = null;
+    _prep = null;
     if (priorUi != null) unawaited(priorUi.cancel());
     if (priorState != null) unawaited(priorState.cancel());
+    if (priorPrep != null) unawaited(priorPrep.cancel());
+    if (priorPipeline != null) unawaited(priorPipeline.dispose());
 
     _ring = LiveEegRingBuffer();
     _followingLive = true;
     _frozenViewEndAbsolute = 0;
     _dirty = false;
+    _appliedRevision = 0;
+    _lastPrepMicros = 0;
+    _latestSnap = LiveEegPlotSnapshot.empty;
+
+    final settings = ref.watch(settingsProvider);
+    _plotsEnabled = livePlotsEnabled(settings: settings);
+
+    final prep = PlotPrepPipeline();
+    _prep = prep;
+    unawaited(prep.start());
+    _prepSub = prep.results.listen(_onPrepResult);
 
     final session = ref.watch(acquisitionSessionProvider);
 
     void drainAvailable() {
+      if (!_plotsEnabled) return;
       while (true) {
         final batch = session.hub.takeUiEeg(max: 64);
         if (batch.isEmpty) break;
@@ -150,9 +176,14 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
       }
     }
 
-    drainAvailable();
+    if (_plotsEnabled) {
+      drainAvailable();
+      _uiSub = session.hub.uiAvailable.listen((_) => drainAvailable());
+    } else {
+      // Kill switch: do not subscribe — leave UI queue to drop-oldest alone.
+      _uiSub = null;
+    }
 
-    _uiSub = session.hub.uiAvailable.listen((_) => drainAvailable());
     _stateSub = session.stateStream.listen((acqState) {
       if (acqState is AcquisitionIdle ||
           acqState is AcquisitionScanning ||
@@ -164,7 +195,9 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
           _flushTimer?.cancel();
           _flushTimer = null;
           _dirty = false;
-          state = _buildUiState();
+          _latestSnap = LiveEegPlotSnapshot.empty;
+          _appliedRevision = 0;
+          state = _buildUiStateFromSnap(_latestSnap);
         }
       }
     });
@@ -174,11 +207,24 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
       _flushTimer = null;
       unawaited(_uiSub?.cancel() ?? Future<void>.value());
       unawaited(_stateSub?.cancel() ?? Future<void>.value());
+      unawaited(_prepSub?.cancel() ?? Future<void>.value());
+      unawaited(_prep?.dispose() ?? Future<void>.value());
       _uiSub = null;
       _stateSub = null;
+      _prepSub = null;
+      _prep = null;
     });
 
-    return _buildUiState();
+    return _buildUiStateFromSnap(_latestSnap);
+  }
+
+  void _onPrepResult(LiveEegPlotSnapshot snap) {
+    if (snap.revision < _appliedRevision) return;
+    _appliedRevision = snap.revision;
+    _latestSnap = snap;
+    _lastPrepMicros = snap.prepMicros;
+    PlotPaintBudget.recordPrep(snap.prepMicros);
+    state = _buildUiStateFromSnap(snap);
   }
 
   int get _currentLagSamples {
@@ -187,30 +233,44 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
     return _ring.clampLagSamples(lag);
   }
 
-  LiveEegPlotUiState _buildUiState() {
+  LiveEegPlotUiState _buildUiStateFromSnap(LiveEegPlotSnapshot snap) {
     final lag = _currentLagSamples;
     if (!_followingLive) {
-      // Keep frozen end clamped as the ring overwrites oldest samples.
       final clampedLag = lag;
       _frozenViewEndAbsolute = _ring.totalPushed - clampedLag;
       if (clampedLag == 0) {
         _followingLive = true;
       }
     }
-    final snap = _ring.snapshot(lagSamples: _followingLive ? 0 : lag);
     return LiveEegPlotUiState(
       snapshot: snap,
       followingLive: _followingLive,
       lagSamples: snap.lagSamples,
-      historyLength: snap.historyLength,
-      viewWindowSamples: snap.viewWindowSamples,
+      historyLength: snap.historyLength > 0 ? snap.historyLength : _ring.length,
+      viewWindowSamples: snap.viewWindowSamples > 0
+          ? snap.viewWindowSamples
+          : _ring.viewWindowSamples,
       maxLagSamples: _ring.maxLagSamples,
+      plotsEnabled: _plotsEnabled,
+      lastPrepMicros: _lastPrepMicros,
     );
   }
 
   void _emitNow() {
     _dirty = false;
-    state = _buildUiState();
+    if (!_plotsEnabled) {
+      state = _buildUiStateFromSnap(LiveEegPlotSnapshot.empty).copyWithPlots(
+        plotsEnabled: false,
+      );
+      return;
+    }
+    final lag = _followingLive ? 0 : _currentLagSamples;
+    if (!_followingLive) {
+      _frozenViewEndAbsolute = _ring.totalPushed - lag;
+      if (lag == 0) _followingLive = true;
+    }
+    final job = _ring.buildPrepJob(lagSamples: _followingLive ? 0 : lag);
+    _prep?.submit(job);
   }
 
   void _scheduleFlush() {
@@ -226,6 +286,7 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
 
   /// Horizontal drag: positive [dx] (finger right) reveals older samples.
   void panByPixels({required double dx, required double plotWidth}) {
+    if (!_plotsEnabled) return;
     if (plotWidth <= 0 || _ring.length <= 1) return;
     final viewWin = _ring.viewWindowSamples < _ring.length
         ? _ring.viewWindowSamples
@@ -237,17 +298,17 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
 
   /// Move the view-end by [deltaSamples] (negative = older / scrub back).
   void panBySamples(int deltaSamples) {
+    if (!_plotsEnabled) return;
     if (deltaSamples == 0 || _ring.length == 0) return;
 
-    final currentEnd = _followingLive
-        ? _ring.totalPushed
-        : _frozenViewEndAbsolute;
+    final currentEnd =
+        _followingLive ? _ring.totalPushed : _frozenViewEndAbsolute;
     final viewWin = _ring.viewWindowSamples < _ring.length
         ? _ring.viewWindowSamples
         : _ring.length;
     final minEnd = _ring.oldestAbsoluteIndex + viewWin;
     final maxEnd = _ring.totalPushed;
-    var nextEnd = (currentEnd + deltaSamples).clamp(minEnd, maxEnd);
+    final nextEnd = (currentEnd + deltaSamples).clamp(minEnd, maxEnd);
 
     if (nextEnd >= maxEnd) {
       syncToLive();
@@ -261,9 +322,25 @@ class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
 
   /// Re-sync the viewport to the newest samples and resume live follow.
   void syncToLive() {
+    if (!_plotsEnabled) return;
     _followingLive = true;
     _frozenViewEndAbsolute = _ring.totalPushed;
     _emitNow();
+  }
+}
+
+extension on LiveEegPlotUiState {
+  LiveEegPlotUiState copyWithPlots({bool? plotsEnabled}) {
+    return LiveEegPlotUiState(
+      snapshot: snapshot,
+      followingLive: followingLive,
+      lagSamples: lagSamples,
+      historyLength: historyLength,
+      viewWindowSamples: viewWindowSamples,
+      maxLagSamples: maxLagSamples,
+      plotsEnabled: plotsEnabled ?? this.plotsEnabled,
+      lastPrepMicros: lastPrepMicros,
+    );
   }
 }
 

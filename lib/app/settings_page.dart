@@ -246,6 +246,21 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     setState(() => _draft = _draft.copyWith(xdfEnabled: v))
                 : null,
           ),
+          SwitchListTile(
+            title: const Text('Live EEG / CQ plots'),
+            subtitle: Text(
+              AcquisitionFeatureFlags.livePlots
+                  ? 'Observational only — never backpressures CSV/XDF/LSL. '
+                      'Disable if the UI competes with capture.'
+                  : 'Compile-time kill switch is off (AcquisitionFeatureFlags.livePlots)',
+            ),
+            value: AcquisitionFeatureFlags.livePlots && _draft.livePlotsEnabled,
+            onChanged: AcquisitionFeatureFlags.livePlots
+                ? (v) => setState(
+                      () => _draft = _draft.copyWith(livePlotsEnabled: v),
+                    )
+                : null,
+          ),
           if (DropboxSync.isSupported) ...[
             const Divider(),
             const ListTile(
