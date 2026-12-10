@@ -61,7 +61,7 @@ void main() {
             values: [i.toDouble(), (i * 10).toDouble()],
             receiveMonoUs: i * 10000,
             wallClock: DateTime.fromMillisecondsSinceEpoch(i * 10),
-            contactQualityGrades: [i.isEven ? 4 : 1, 2],
+            contactQualityGrades: const [4, 2],
           ),
         );
       }
@@ -72,7 +72,7 @@ void main() {
       expect(ring.latestChannelGrades, [4, 2]);
       expect(ring.latestOverallCq, 75);
 
-      final snap = ring.snapshot();
+      final snap = ring.snapshot(maskPoorCq: false);
       expect(snap.sampleCount, 4);
       expect(snap.downsampledChannels.length, 2);
       expect(snap.downsampledChannels[0], [3.0, 4.0, 5.0, 6.0]);
@@ -185,20 +185,45 @@ void main() {
 
       expect(ring.maxLagSamples, 6);
 
-      final live = ring.snapshot(lagSamples: 0);
+      final live = ring.snapshot(lagSamples: 0, maskPoorCq: false);
       expect(live.downsampledChannels[0], [7.0, 8.0, 9.0, 10.0]);
       expect(live.lagSamples, 0);
       expect(live.isScrubbing, isFalse);
 
-      final scrubbed = ring.snapshot(lagSamples: 4);
+      final scrubbed = ring.snapshot(lagSamples: 4, maskPoorCq: false);
       expect(scrubbed.downsampledChannels[0], [3.0, 4.0, 5.0, 6.0]);
       expect(scrubbed.lagSamples, 4);
       expect(scrubbed.isScrubbing, isTrue);
       expect(scrubbed.historyLength, 10);
 
-      final clamped = ring.snapshot(lagSamples: 100);
+      final clamped = ring.snapshot(lagSamples: 100, maskPoorCq: false);
       expect(clamped.lagSamples, 6);
       expect(clamped.downsampledChannels[0], [1.0, 2.0, 3.0, 4.0]);
+    });
+
+    test('CQ-poor samples become NaN gaps in gap-aware snapshots', () {
+      final ring = LiveEegRingBuffer(
+        channelCount: 1,
+        windowSamples: 8,
+        viewWindowSamples: 8,
+        targetDrawPoints: 8,
+        cqHistoryBins: 8,
+        cqViewBins: 4,
+      );
+      for (var i = 0; i < 8; i++) {
+        ring.push(
+          EegSample(
+            values: [i.toDouble()],
+            receiveMonoUs: i * 1000,
+            wallClock: DateTime.fromMillisecondsSinceEpoch(i),
+            contactQualityGrades: [i >= 3 && i <= 5 ? 1 : 4],
+          ),
+        );
+      }
+      final snap = ring.snapshot(maskPoorCq: true, gapAware: true);
+      expect(snap.downsampledChannels[0].any((v) => v.isNaN), isTrue);
+      expect(snap.downsampledChannels[0].first, 0.0);
+      expect(snap.downsampledChannels[0].last, 7.0);
     });
 
     test('CQ history view is sliced by lag aligned to EEG lag', () {
