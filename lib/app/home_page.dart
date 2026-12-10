@@ -300,6 +300,7 @@ class _HealthCard extends StatelessWidget {
                 _metric('XDF', xdfLabel),
                 _metric('LSL drop', '${health.lslDropped}'),
                 _metric('LSL', lslLabel),
+                _metric('UI drop', '${health.uiDropped}'),
                 _metric(
                   'Net',
                   health.networkEnabled
@@ -533,7 +534,25 @@ class _SignalPreviewCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            if (!sessionActive && !snapshot.hasSamples)
+            if (!plotUi.plotsEnabled)
+              Row(
+                children: [
+                  Icon(
+                    Icons.visibility_off_outlined,
+                    size: 18,
+                    color: Colors.grey.shade600,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Live plots disabled — acquisition and sinks keep running. '
+                      'Re-enable under Settings → Live EEG / CQ plots.',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                ],
+              )
+            else if (!sessionActive && !snapshot.hasSamples)
               Row(
                 children: [
                   Icon(

@@ -11,4 +11,11 @@ class AcquisitionFeatureFlags {
   static const bool liveSync = true;
   static const bool gps = true;
   static const bool backgroundDisconnectAlert = true;
+
+  /// Master kill switch for live EEG/CQ SampleHub drainage and painting.
+  ///
+  /// When false, acquisition/sinks continue; the UI never drains `takeUiEeg`.
+  /// Prefer [AppSettings.livePlotsEnabled] for a user-facing toggle; both must
+  /// be true for plots to run (see `lib/plot/plot_isolation.dart`).
+  static const bool livePlots = true;
 }

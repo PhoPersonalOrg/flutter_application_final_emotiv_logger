@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import '../domain/samples.dart';
 import 'contact_quality_tier.dart';
+import 'plot_downsample.dart';
+import 'plot_prep_job.dart';
 
 /// Lightweight immutable snapshot emitted at <=20 Hz for plot CustomPainters.
 class LiveEegPlotSnapshot {
@@ -19,6 +21,7 @@ class LiveEegPlotSnapshot {
     this.historyLength = 0,
     this.viewWindowSamples = 0,
     this.lastWallClock,
+    this.prepMicros = 0,
   });
 
   static final LiveEegPlotSnapshot empty = LiveEegPlotSnapshot(
@@ -34,6 +37,7 @@ class LiveEegPlotSnapshot {
     historyLength: 0,
     viewWindowSamples: LiveEegRingBuffer.defaultViewWindowSamples,
     lastWallClock: null,
+    prepMicros: 0,
   );
 
   /// Monotonically increasing revision so `shouldRepaint` is O(1) for data.
@@ -72,6 +76,9 @@ class LiveEegPlotSnapshot {
 
   final DateTime? lastWallClock;
 
+  /// Wall microseconds spent building this snapshot (LTTB / CQ mask).
+  final int prepMicros;
+
   ContactQualityTier get latestTier =>
       ContactQualityTier.fromOverallPercent(latestOverallCq);
 
@@ -89,6 +96,8 @@ class LiveEegPlotUiState {
     required this.historyLength,
     required this.viewWindowSamples,
     required this.maxLagSamples,
+    this.plotsEnabled = true,
+    this.lastPrepMicros = 0,
   });
 
   static final LiveEegPlotUiState empty = LiveEegPlotUiState(
@@ -106,6 +115,12 @@ class LiveEegPlotUiState {
   final int historyLength;
   final int viewWindowSamples;
   final int maxLagSamples;
+
+  /// False when the acquisition-safe kill switch disables hub drainage.
+  final bool plotsEnabled;
+
+  /// Last PlotPrep wall time in microseconds (diagnostics / profile gates).
+  final int lastPrepMicros;
 
   bool get canScrub => historyLength > viewWindowSamples || lagSamples > 0;
   bool get showLiveButton => !followingLive || lagSamples > 0;
@@ -151,11 +166,13 @@ class LiveEegRingBuffer {
         assert(cqViewBins > 0),
         assert(cqViewBins <= cqHistoryBins),
         _data = Float64List(channelCount * windowSamples),
+        _grades = Uint8List(channelCount * windowSamples),
         _latestChannelGrades = Uint8List(channelCount),
         _cqRing = Uint8List(cqHistoryBins),
         _cqChannelRing = Uint8List(cqHistoryBins * channelCount),
         _pendingChannelTiers = Uint8List(channelCount),
-        _scratch = Float64List(viewWindowSamples);
+        _scratch = Float64List(viewWindowSamples),
+        _scratchGrades = Uint8List(viewWindowSamples);
 
   /// ~60 s @ 128 Hz of scrubbable EEG history.
   static const int defaultHistorySamples = 7680;
@@ -197,7 +214,11 @@ class LiveEegRingBuffer {
 
   /// Channel-major storage: channel `c`, slot `s` lives at `c * windowSamples + s`.
   final Float64List _data;
+
+  /// Per-sample Cortex CQ grades, same channel-major layout as [_data].
+  final Uint8List _grades;
   final Float64List _scratch;
+  final Uint8List _scratchGrades;
 
   int _writeIndex = 0;
   int _length = 0;
@@ -238,6 +259,7 @@ class LiveEegRingBuffer {
 
   void clear() {
     _data.fillRange(0, _data.length, 0.0);
+    _grades.fillRange(0, _grades.length, 0);
     _latestChannelGrades.fillRange(0, _latestChannelGrades.length, 0);
     _cqRing.fillRange(0, _cqRing.length, 0);
     _cqChannelRing.fillRange(0, _cqChannelRing.length, 0);
@@ -264,11 +286,16 @@ class LiveEegRingBuffer {
     final values = sample.values;
     final n = values.length < channelCount ? values.length : channelCount;
     final slot = _writeIndex;
+    final grades = sample.contactQualityGrades;
     for (var c = 0; c < n; c++) {
-      _data[c * windowSamples + slot] = values[c];
+      final idx = c * windowSamples + slot;
+      _data[idx] = values[c];
+      _grades[idx] = c < grades.length ? grades[c].clamp(0, 4) : 0;
     }
     for (var c = n; c < channelCount; c++) {
-      _data[c * windowSamples + slot] = 0.0;
+      final idx = c * windowSamples + slot;
+      _data[idx] = 0.0;
+      _grades[idx] = 0;
     }
 
     _writeIndex = (slot + 1) % windowSamples;
@@ -277,7 +304,6 @@ class LiveEegRingBuffer {
     }
     _totalPushed++;
 
-    final grades = sample.contactQualityGrades;
     var gradeSum = 0;
     for (var c = 0; c < channelCount; c++) {
       final g = c < grades.length ? grades[c].clamp(0, 4) : 0;
@@ -392,8 +418,85 @@ class LiveEegRingBuffer {
     }
   }
 
-  /// Build an immutable snapshot for UI painting.
+  void _copyGradeSliceInto(
+    int channel,
+    Uint8List dest,
+    int chronoStart,
+    int count,
+  ) {
+    final base = channel * windowSamples;
+    if (_length < windowSamples) {
+      for (var i = 0; i < count; i++) {
+        dest[i] = _grades[base + chronoStart + i];
+      }
+      return;
+    }
+    for (var i = 0; i < count; i++) {
+      final slot = (_writeIndex + chronoStart + i) % windowSamples;
+      dest[i] = _grades[base + slot];
+    }
+  }
+
+  /// Visible window geometry for [lagSamples] (exclusive end index in chrono space).
+  (int start, int count, int lag) _visibleWindow(int lagSamples, int vw) {
+    final lag = clampLagSamples(lagSamples);
+    if (_length == 0) return (0, 0, lag);
+    final end = _length - lag;
+    final count = end < vw ? end : vw;
+    final start = end - count;
+    return (start, count, lag);
+  }
+
+  /// Build a [PlotPrepJob] for [PlotPrepPipeline] without running LTTB here.
+  PlotPrepJob buildPrepJob({
+    int? maxPoints,
+    int lagSamples = 0,
+    int? viewWindowSamples,
+    int? cqViewBins,
+    bool maskPoorCq = true,
+    bool gapAware = true,
+  }) {
+    final vw = viewWindowSamples ?? this.viewWindowSamples;
+    final cqVw = cqViewBins ?? this.cqViewBins;
+    final (start, count, lag) = _visibleWindow(lagSamples, vw);
+    final (summaryHist, channelHist) = _buildCqHistorySnapshots(
+      lagBins: lagSamplesToCqBins(lag),
+      viewBins: cqVw,
+    );
+    final data = Float64List(channelCount * count);
+    final grades = Uint8List(channelCount * count);
+    for (var c = 0; c < channelCount; c++) {
+      _copyChannelSliceInto(c, _scratch, start, count);
+      _copyGradeSliceInto(c, _scratchGrades, start, count);
+      final base = c * count;
+      for (var i = 0; i < count; i++) {
+        data[base + i] = _scratch[i];
+        grades[base + i] = _scratchGrades[i];
+      }
+    }
+    return PlotPrepJob(
+      revision: _revision,
+      channelCount: channelCount,
+      sampleCount: count,
+      channelMajorData: data,
+      channelMajorGrades: grades,
+      maxPoints: maxPoints ?? targetDrawPoints,
+      maskPoorCq: maskPoorCq,
+      gapAware: gapAware,
+      latestOverallCq: _latestOverallCq,
+      latestChannelGrades: Uint8List.fromList(_latestChannelGrades),
+      cqHistoryTiers: summaryHist,
+      cqHistoryChannelTiers: channelHist,
+      lagSamples: lag,
+      historyLength: _length,
+      viewWindowSamples: vw,
+      lastWallClockMs: _lastWallClock?.millisecondsSinceEpoch,
+    );
+  }
+
+  /// Build an immutable snapshot for UI painting (sync; used by tests).
   ///
+  /// Production live path prefers [buildPrepJob] + `PlotPrepPipeline`.
   /// [lagSamples] shifts the visible window end backward from the newest
   /// retained sample. EEG and CQ windows stay time-aligned.
   LiveEegPlotSnapshot snapshot({
@@ -401,16 +504,17 @@ class LiveEegRingBuffer {
     int lagSamples = 0,
     int? viewWindowSamples,
     int? cqViewBins,
+    bool maskPoorCq = true,
+    bool gapAware = true,
   }) {
-    final lag = clampLagSamples(lagSamples);
     final vw = viewWindowSamples ?? this.viewWindowSamples;
     final cqVw = cqViewBins ?? this.cqViewBins;
+    final (start, count, lag) = _visibleWindow(lagSamples, vw);
     final (summaryHist, channelHist) = _buildCqHistorySnapshots(
       lagBins: lagSamplesToCqBins(lag),
       viewBins: cqVw,
     );
-
-    if (_length == 0) {
+    if (count == 0) {
       return LiveEegPlotSnapshot(
         revision: _revision,
         channelCount: channelCount,
@@ -421,20 +525,24 @@ class LiveEegRingBuffer {
         cqHistoryTiers: summaryHist,
         cqHistoryChannelTiers: channelHist,
         lagSamples: lag,
-        historyLength: 0,
+        historyLength: _length,
         viewWindowSamples: vw,
         lastWallClock: _lastWallClock,
       );
     }
 
-    final end = _length - lag;
-    final count = end < vw ? end : vw;
-    final start = end - count;
-
     final cap = maxPoints ?? targetDrawPoints;
     final channels = List<Float64List>.generate(channelCount, (c) {
       _copyChannelSliceInto(c, _scratch, start, count);
-      return lttbDownsampleUniform(_scratch, count, cap);
+      _copyGradeSliceInto(c, _scratchGrades, start, count);
+      return prepareChannelSeries(
+        series: _scratch,
+        length: count,
+        maxPoints: cap,
+        grades: _scratchGrades,
+        maskPoorCq: maskPoorCq,
+        gapAware: gapAware,
+      );
     }, growable: false);
 
     return LiveEegPlotSnapshot(
@@ -450,6 +558,7 @@ class LiveEegRingBuffer {
       historyLength: _length,
       viewWindowSamples: vw,
       lastWallClock: _lastWallClock,
+      prepMicros: 0,
     );
   }
 
@@ -519,69 +628,14 @@ class LiveEegRingBuffer {
     Float64List series,
     int length,
     int maxPoints,
-  ) {
-    if (length <= 0) return Float64List(0);
-    final effectiveMax = maxPoints < 3 ? (length < 3 ? length : 3) : maxPoints;
-    if (length <= effectiveMax) {
-      final copy = Float64List(length);
-      for (var i = 0; i < length; i++) {
-        copy[i] = series[i];
-      }
-      return copy;
-    }
-
-    final out = Float64List(effectiveMax);
-    out[0] = series[0];
-    out[effectiveMax - 1] = series[length - 1];
-
-    final bucketSize = (length - 2) / (effectiveMax - 2);
-    var prevIdx = 0;
-
-    for (var i = 1; i < effectiveMax - 1; i++) {
-      final rangeStart = ((i - 1) * bucketSize).floor() + 1;
-      var rangeEnd = (i * bucketSize).floor() + 1;
-      if (rangeEnd > length - 1) rangeEnd = length - 1;
-
-      final nextStart = (i * bucketSize).floor() + 1;
-      var nextEnd = ((i + 1) * bucketSize).floor() + 1;
-      if (nextEnd > length - 1) nextEnd = length - 1;
-
-      double nextAvgX;
-      double nextAvgY;
-      if (nextStart < nextEnd) {
-        final count = nextEnd - nextStart;
-        nextAvgX = (nextStart + nextEnd - 1) * 0.5;
-        var sumY = 0.0;
-        for (var k = nextStart; k < nextEnd; k++) {
-          sumY += series[k];
-        }
-        nextAvgY = sumY / count;
-      } else {
-        nextAvgX = (length - 1).toDouble();
-        nextAvgY = series[length - 1];
-      }
-
-      final prevX = prevIdx.toDouble();
-      final prevY = series[prevIdx];
-      final dxNext = nextAvgX - prevX;
-      final dyNext = nextAvgY - prevY;
-
-      var maxArea = -1.0;
-      var bestIdx = rangeStart;
-      for (var idx = rangeStart; idx < rangeEnd; idx++) {
-        final y = series[idx];
-        if (!y.isFinite) continue;
-        final area = ((idx - prevX) * dyNext - dxNext * (y - prevY)).abs();
-        if (area > maxArea) {
-          maxArea = area;
-          bestIdx = idx;
-        }
-      }
-
-      out[i] = series[bestIdx];
-      prevIdx = bestIdx;
-    }
-
-    return out;
-  }
+  ) =>
+      lttbDownsampleUniformFn(series, length, maxPoints);
 }
+
+/// Visible alias so existing call sites / tests keep importing the ring buffer.
+Float64List lttbDownsampleUniformFn(
+  Float64List series,
+  int length,
+  int maxPoints,
+) =>
+    lttbDownsampleUniform(series, length, maxPoints);
