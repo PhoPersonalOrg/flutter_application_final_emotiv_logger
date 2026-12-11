@@ -1,0 +1,50 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Flutter: Build (release)",
+      "type": "shell",
+      "command": "./scripts/run_release.sh -d ${command:flutter.getSelectedDeviceId}",
+      "options": {
+        "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Flutter: Run",
+      "type": "shell",
+      "command": "fvm flutter run --dart-define-from-file=.env -d ${command:flutter.getSelectedDeviceId}",
+      "options": {
+        "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Flutter: Debug",
+      "type": "shell",
+      "command": "fvm flutter run --debug --dart-define-from-file=.env -d ${command:flutter.getSelectedDeviceId}",
+      "options": {
+        "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

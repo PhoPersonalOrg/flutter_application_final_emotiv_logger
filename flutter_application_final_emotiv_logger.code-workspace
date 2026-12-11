@@ -38,61 +38,26 @@
         {
           "name": "$(tools) Build",
           "color": "#ed9600",
-          "tooltip": "Release build+run on the Flutter status-bar device (--dart-define-from-file=.env)",
+          "tooltip": "Release build+run in terminal on the Flutter status-bar device",
           "useVsCodeApi": true,
-          "command": "debug.startFromConfig",
-          "args": [
-            {
-              "name": "flutter_application_final_emotiv_logger (release mode)",
-              "request": "launch",
-              "type": "dart",
-              "flutterMode": "release",
-              "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
-              "program": "lib/main.dart",
-              "toolArgs": [
-                "--dart-define-from-file=.env"
-              ]
-            }
-          ]
+          "command": "workbench.action.tasks.runTask",
+          "args": "Flutter: Build (release)"
         },
         {
           "name": "$(play) Run",
           "color": "#4ec9b0",
-          "tooltip": "Start Without Debugging on the Flutter status-bar device (--dart-define-from-file=.env)",
+          "tooltip": "flutter run in terminal on the Flutter status-bar device",
           "useVsCodeApi": true,
-          "command": "debug.startFromConfig",
-          "args": [
-            {
-              "name": "flutter_application_final_emotiv_logger",
-              "request": "launch",
-              "type": "dart",
-              "noDebug": true,
-              "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
-              "program": "lib/main.dart",
-              "toolArgs": [
-                "--dart-define-from-file=.env"
-              ]
-            }
-          ]
+          "command": "workbench.action.tasks.runTask",
+          "args": "Flutter: Run"
         },
         {
           "name": "$(debug-alt) Debug",
           "color": "#569cd6",
-          "tooltip": "Start Debugging on the Flutter status-bar device (--dart-define-from-file=.env)",
+          "tooltip": "flutter run --debug in terminal on the Flutter status-bar device",
           "useVsCodeApi": true,
-          "command": "debug.startFromConfig",
-          "args": [
-            {
-              "name": "flutter_application_final_emotiv_logger",
-              "request": "launch",
-              "type": "dart",
-              "cwd": "${workspaceFolder:flutter_application_final_emotiv_logger}",
-              "program": "lib/main.dart",
-              "toolArgs": [
-                "--dart-define-from-file=.env"
-              ]
-            }
-          ]
+          "command": "workbench.action.tasks.runTask",
+          "args": "Flutter: Debug"
         }
       ]
     }
