@@ -115,7 +115,7 @@ final liveEegPlotSnapshotProvider = Provider<LiveEegPlotSnapshot>((ref) {
 class LiveEegPlotNotifier extends Notifier<LiveEegPlotUiState> {
   static const _frameInterval = Duration(milliseconds: 50); // 20 Hz max
 
-  late final LiveEegRingBuffer _ring;
+  late LiveEegRingBuffer _ring;
   PlotPrepPipeline? _prep;
   Timer? _flushTimer;
   StreamSubscription<void>? _uiSub;
