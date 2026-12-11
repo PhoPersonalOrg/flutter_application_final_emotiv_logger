@@ -35,6 +35,7 @@ class AppSettings {
     this.preferredDeviceName,
     this.dropboxLiveSync = false,
     this.dropboxRemoteRoot = defaultDropboxRemoteRoot,
+    this.livePlotsEnabled = true,
   });
 
   final String? saveDirectory;
@@ -63,6 +64,12 @@ class AppSettings {
 
   /// Folder under the Dropbox App Folder (e.g. `EmotivSessions`).
   final String dropboxRemoteRoot;
+
+  /// User kill switch for live EEG/CQ plots (hub UI drain + painters).
+  ///
+  /// Acquisition and CSV/XDF/LSL continue when this is false. Also gated by
+  /// `AcquisitionFeatureFlags.livePlots` (see `lib/plot/plot_isolation.dart`).
+  final bool livePlotsEnabled;
 
   /// Mobile default kept for const [AppSettings] / tests.
   static const String defaultHostname = 'iPhone';
@@ -119,6 +126,7 @@ class AppSettings {
     bool clearPreferredDevice = false,
     bool? dropboxLiveSync,
     String? dropboxRemoteRoot,
+    bool? livePlotsEnabled,
   }) {
     return AppSettings(
       saveDirectory: clearSaveDirectory
@@ -140,6 +148,7 @@ class AppSettings {
           : (preferredDeviceName ?? this.preferredDeviceName),
       dropboxLiveSync: dropboxLiveSync ?? this.dropboxLiveSync,
       dropboxRemoteRoot: dropboxRemoteRoot ?? this.dropboxRemoteRoot,
+      livePlotsEnabled: livePlotsEnabled ?? this.livePlotsEnabled,
     );
   }
 }
@@ -160,6 +169,7 @@ class AppSettingsRepository {
   static const _dropboxLiveSyncKey = '${_prefix}dropboxLiveSync';
   static const _dropboxAutoUploadKey = '${_prefix}dropboxAutoUpload';
   static const _dropboxRemoteRootKey = '${_prefix}dropboxRemoteRoot';
+  static const _livePlotsEnabledKey = '${_prefix}livePlotsEnabled';
 
   /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else off.
   static bool resolveDropboxLiveSync(SharedPreferences prefs) {
@@ -208,6 +218,7 @@ class AppSettingsRepository {
       dropboxLiveSync: resolveDropboxLiveSync(prefs),
       dropboxRemoteRoot: prefs.getString(_dropboxRemoteRootKey) ??
           AppSettings.defaultDropboxRemoteRoot,
+      livePlotsEnabled: prefs.getBool(_livePlotsEnabledKey) ?? true,
     );
   }
 
@@ -264,5 +275,6 @@ class AppSettingsRepository {
           ? AppSettings.defaultDropboxRemoteRoot
           : settings.dropboxRemoteRoot.trim(),
     );
+    await prefs.setBool(_livePlotsEnabledKey, settings.livePlotsEnabled);
   }
 }

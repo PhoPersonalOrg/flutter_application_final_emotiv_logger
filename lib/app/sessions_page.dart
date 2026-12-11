@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../plot/offline/offline_eeg_timeline.dart';
 import '../sessions/dropbox_sync.dart';
 import '../sessions/server_bookmark.dart';
 import '../sessions/session_library.dart';
@@ -187,6 +188,28 @@ class _SessionsPageState extends ConsumerState<SessionsPage> {
               ListTile(
                 title: Text(session.deviceName),
                 subtitle: Text(session.folderName),
+              ),
+              ListTile(
+                leading: const Icon(Icons.show_chart),
+                title: const Text('Review EEG…'),
+                subtitle: Text(
+                  session.isActive
+                      ? 'Disabled while recording'
+                      : 'Offline overview + detail (no SampleHub)',
+                ),
+                enabled: !session.isActive,
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => OfflineEegTimelinePage(
+                        sessionPath: session.path,
+                        deviceName: session.deviceName,
+                        isRecording: session.isActive,
+                      ),
+                    ),
+                  );
+                },
               ),
               ListTile(
                 leading: const Icon(Icons.upload),
