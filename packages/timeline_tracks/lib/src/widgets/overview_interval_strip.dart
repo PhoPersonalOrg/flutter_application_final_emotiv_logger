@@ -28,13 +28,28 @@ class OverviewIntervalStrip extends StatelessWidget {
         return SizedBox(
           height: height,
           width: double.infinity,
-          child: CustomPaint(
-            painter: _OverviewPainter(
-              controller: controller,
-              intervals: intervals,
-              color: color,
-              viewportColor: viewportColor,
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              void scrub(Offset local) {
+                final w = constraints.maxWidth;
+                if (w <= 0) return;
+                controller.scrubToFraction(local.dx / w);
+              }
+
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (d) => scrub(d.localPosition),
+                onHorizontalDragUpdate: (d) => scrub(d.localPosition),
+                child: CustomPaint(
+                  painter: _OverviewPainter(
+                    controller: controller,
+                    intervals: intervals,
+                    color: color,
+                    viewportColor: viewportColor,
+                  ),
+                ),
+              );
+            },
           ),
         );
       },

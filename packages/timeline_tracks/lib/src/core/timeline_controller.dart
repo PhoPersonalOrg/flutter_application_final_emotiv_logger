@@ -8,11 +8,26 @@ class TimelineController extends ChangeNotifier {
   TimelineController({
     double tStart = 0,
     double tEnd = 1,
+    this.followLive = false,
+    this.followWindowSeconds = 60,
+    this.showNowLine = false,
   })  : _tStart = tStart,
         _tEnd = tEnd <= tStart ? tStart + 1 : tEnd;
 
   double _tStart;
   double _tEnd;
+
+  /// When true, [jumpFollow] keeps a fixed-width window ending at [dataEnd].
+  bool followLive;
+
+  /// Visible window used by [jumpFollow] and the live viewer.
+  double followWindowSeconds;
+
+  /// Draw a vertical line at [dataEnd] in each track pane.
+  bool showNowLine;
+
+  /// Bumped by [notifyDataChanged] so panes refetch without moving the window.
+  int dataRevision = 0;
 
   double get tStart => _tStart;
   double get tEnd => _tEnd;
@@ -50,15 +65,50 @@ class TimelineController extends ChangeNotifier {
   }
 
   void panByFraction(double dxFrac) {
+    followLive = false;
     final delta = dxFrac * duration;
     setViewport(_tStart - delta, _tEnd - delta);
   }
 
   void zoomAbout(double centerUnix, double factor) {
+    followLive = false;
     final f = factor.clamp(0.05, 20.0);
     final left = (centerUnix - _tStart) * f;
     final right = (_tEnd - centerUnix) * f;
     setViewport(centerUnix - left, centerUnix + right);
+  }
+
+  /// Place the current window so [fraction] of the data span is its center.
+  void scrubToFraction(double fraction) {
+    followLive = false;
+    final start = dataStart ?? _tStart;
+    final end = dataEnd ?? _tEnd;
+    final span = end - start;
+    if (span <= 1e-6) return;
+    final center = start + fraction.clamp(0.0, 1.0) * span;
+    final half = duration / 2;
+    setViewport(center - half, center + half);
+  }
+
+  /// Snap the viewport to the last [followWindowSeconds] of data.
+  void jumpFollow() {
+    final end = dataEnd;
+    if (end == null) return;
+    final window = followWindowSeconds <= 0 ? 60.0 : followWindowSeconds;
+    setViewport(end - window, end);
+  }
+
+  void enableFollow({double? windowSeconds}) {
+    if (windowSeconds != null && windowSeconds > 0) {
+      followWindowSeconds = windowSeconds;
+    }
+    followLive = true;
+    jumpFollow();
+  }
+
+  void notifyDataChanged() {
+    dataRevision++;
+    notifyListeners();
   }
 
   /// Maps Unix time to a horizontal pixel in a plot of [plotWidth].

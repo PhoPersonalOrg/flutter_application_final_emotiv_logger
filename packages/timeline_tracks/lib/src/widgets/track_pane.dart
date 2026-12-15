@@ -11,10 +11,15 @@ class TrackPane extends StatefulWidget {
     super.key,
     required this.handle,
     required this.controller,
+    this.enablePan = true,
   });
 
   final TrackHandle handle;
   final TimelineController controller;
+
+  /// Horizontal drag pans the shared viewport. [TimelineView] turns this off
+  /// and handles pan/pinch for the whole stack.
+  final bool enablePan;
 
   @override
   State<TrackPane> createState() => _TrackPaneState();
@@ -68,6 +73,18 @@ class _TrackPaneState extends State<TrackPane> {
     });
   }
 
+  Widget _maybePan(BuildContext context, Widget child) {
+    if (!widget.enablePan) return child;
+    return GestureDetector(
+      onHorizontalDragUpdate: (d) {
+        final box = context.findRenderObject() as RenderBox?;
+        final w = (box?.size.width ?? 1).clamp(1.0, 1e6);
+        widget.controller.panByFraction(d.delta.dx / w);
+      },
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final interval = _interval ??
@@ -89,13 +106,9 @@ class _TrackPaneState extends State<TrackPane> {
         ),
         SizedBox(
           height: widget.handle.height,
-          child: GestureDetector(
-            onHorizontalDragUpdate: (d) {
-              final box = context.findRenderObject() as RenderBox?;
-              final w = (box?.size.width ?? 1).clamp(1.0, 1e6);
-              widget.controller.panByFraction(d.delta.dx / w);
-            },
-            child: CustomPaint(
+          child: _maybePan(
+            context,
+            CustomPaint(
               painter: _TrackPanePainter(
                 controller: widget.controller,
                 interval: interval,
@@ -137,6 +150,17 @@ class _TrackPanePainter extends CustomPainter {
       interval,
       detail,
     );
+    if (!controller.showNowLine) return;
+    final now = controller.dataEnd;
+    if (now == null || now < controller.tStart || now > controller.tEnd) return;
+    final x = 34 + controller.timeToX(now, (size.width - 34 - 6).clamp(1.0, size.width));
+    canvas.drawLine(
+      Offset(x, 0),
+      Offset(x, size.height),
+      Paint()
+        ..color = const Color(0xCCFFFFFF)
+        ..strokeWidth = 1,
+    );
   }
 
   @override
@@ -144,6 +168,8 @@ class _TrackPanePainter extends CustomPainter {
     return oldDelegate.detail != detail ||
         oldDelegate.renderer != renderer ||
         oldDelegate.controller.tStart != controller.tStart ||
-        oldDelegate.controller.tEnd != controller.tEnd;
+        oldDelegate.controller.tEnd != controller.tEnd ||
+        oldDelegate.controller.dataEnd != controller.dataEnd ||
+        oldDelegate.controller.showNowLine != controller.showNowLine;
   }
 }

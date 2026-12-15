@@ -7,8 +7,11 @@ Reusable Flutter timeline track plot library modeled after
 
 - `TrackDatasource` / `DetailRenderer` protocols
 - Shared Unix-seconds `TimelineController` + `TimelineView` host
+- **EEG** stacked-lane tracks (per-channel normalize, downsample)
 - **MOTION** stacked-lane tracks (group min/max normalize, downsample)
-- **SPECTROGRAM** tracks (Hann STFT via `fftea`, dB heatmap)
+- **SPECTROGRAM** tracks (Hann STFT via `fftea`, dB heatmap, live hop-grid cache helpers)
+- **eQuality** grade heatmaps
+- Follow-live viewport, overview scrub, and a now-line
 
 ## Usage
 

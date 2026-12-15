@@ -7,12 +7,20 @@ export 'src/core/timeline_track_host.dart';
 export 'src/core/track_datasource.dart';
 export 'src/core/track_interval.dart';
 
+export 'src/eeg/eeg_track_config.dart';
+export 'src/eeg/eeg_track_datasource.dart';
+export 'src/eeg/eeg_track_painter.dart';
+
 export 'src/motion/motion_normalize.dart';
 export 'src/motion/motion_series.dart';
 export 'src/motion/motion_track_config.dart';
 export 'src/motion/motion_track_datasource.dart';
 export 'src/motion/motion_track_painter.dart';
 
+export 'src/quality/quality_track_datasource.dart';
+export 'src/quality/quality_track_painter.dart';
+
+export 'src/spectrogram/spectrogram_live.dart';
 export 'src/spectrogram/spectrogram_result.dart';
 export 'src/spectrogram/spectrogram_track_config.dart';
 export 'src/spectrogram/spectrogram_track_datasource.dart';

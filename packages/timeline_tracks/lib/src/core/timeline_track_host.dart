@@ -35,6 +35,7 @@ class TimelineTrackHost extends ChangeNotifier {
     TrackDatasource datasource, {
     String syncGroup = 'primary',
     double height = 120,
+    bool adoptViewport = true,
   }) {
     final handle = TrackHandle(
       id: datasource.id,
@@ -49,7 +50,7 @@ class TimelineTrackHost extends ChangeNotifier {
     controller.dataStart =
         ds == null ? range.$1 : (ds < range.$1 ? ds : range.$1);
     controller.dataEnd = de == null ? range.$2 : (de > range.$2 ? de : range.$2);
-    if (_tracks.length == 1) {
+    if (adoptViewport && _tracks.length == 1) {
       controller.setViewport(range.$1, range.$2, notify: false);
     }
     notifyListeners();

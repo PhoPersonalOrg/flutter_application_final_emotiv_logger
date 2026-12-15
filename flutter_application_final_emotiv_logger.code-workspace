@@ -3,6 +3,9 @@
     {
       "name": "flutter_application_final_emotiv_logger",
       "path": "."
+    },
+    {
+      "path": "../flutter_lsl_timeline"
     }
   ],
   "settings": {

@@ -85,15 +85,24 @@ SpectrogramResult? computeSpectrogram({
   if (hop <= 0) return null;
 
   // Live mode: left-pad short buffers to fixed nperseg so hop stays stable.
+  // Repeat the first sample (EEG carries a DC offset; a zero pad saturates the
+  // leading column).
   List<Float64List> work = samples2d;
   var pad = 0;
   if (liveMode && nSamples < nperEff) {
     pad = nperEff - nSamples;
-    work = [
-      for (final ch in samples2d)
-        Float64List(nperEff)
-          ..setRange(pad, nperEff, ch),
+    work = <Float64List>[
+      for (var i = 0; i < samples2d.length; i++) Float64List(nperEff),
     ];
+    for (var ci = 0; ci < work.length; ci++) {
+      final src = samples2d[ci];
+      final edge = src.isEmpty ? 0.0 : src.first;
+      final dest = work[ci];
+      for (var i = 0; i < pad; i++) {
+        dest[i] = edge;
+      }
+      dest.setRange(pad, nperEff, src);
+    }
   }
 
   final stft = STFT(nperEff, Window.hanning(nperEff));
