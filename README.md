@@ -81,6 +81,7 @@ While recording, the app incrementally pushes growing `eeg.csv`, `motion.csv`, `
 
 ```bash
 fvm use 3.47.9
+git submodule update --init --recursive
 fvm flutter pub get
 ./scripts/run_release.sh
 ```

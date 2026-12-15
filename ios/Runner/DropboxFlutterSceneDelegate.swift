@@ -1,6 +1,6 @@
 import Flutter
-import ObjectiveDropboxOfficial
 import UIKit
+import dropbox_client
 
 /// Intercepts Dropbox OAuth redirects (`db-*://…`) before Flutter deep-link routing.
 class DropboxFlutterSceneDelegate: FlutterSceneDelegate {
@@ -37,18 +37,6 @@ class DropboxFlutterSceneDelegate: FlutterSceneDelegate {
     guard let scheme = url.scheme, scheme.hasPrefix("db-") else {
       return false
     }
-    return DBClientsManager.handleRedirectURL(url) { authResult in
-      guard let authResult else { return }
-      if authResult.isSuccess() {
-        NSLog("dropbox auth success")
-      } else if authResult.isCancel() {
-        NSLog("dropbox auth cancel")
-      } else if authResult.isError() {
-        NSLog(
-          "dropbox auth error %@",
-          String(describing: authResult.errorDescription)
-        )
-      }
-    }
+    return DropboxOAuthBridge.handleRedirectURL(url)
   }
 }

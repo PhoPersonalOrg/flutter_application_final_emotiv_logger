@@ -4,13 +4,13 @@ overview: Remove CocoaPods from the iOS and macOS runners. Plugins and the Flutt
 todos:
   - id: dropbox-spm
     content: Add path-based dropbox_client with Package.swift, ObjectiveDropboxOfficial submodule target, and OAuth bridge
-    status: in_progress
+    status: completed
   - id: deintegrate
     content: pod deintegrate iOS and macOS, delete Podfiles, and strip leftover Pods references from xcconfigs, workspaces, and RunnerTests
-    status: pending
+    status: completed
   - id: verify-builds
     content: Confirm pub get does not recreate Podfiles and that iOS simulator and macOS debug builds succeed
-    status: pending
+    status: completed
 isProject: false
 ---
 

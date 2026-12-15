@@ -1,0 +1,3 @@
+[submodule "packages/dropbox_client/ios/dropbox_client/Vendor/dropbox-sdk-obj-c"]
+	path = packages/dropbox_client/ios/dropbox_client/Vendor/dropbox-sdk-obj-c
+	url = https://github.com/dropbox/dropbox-sdk-obj-c.git

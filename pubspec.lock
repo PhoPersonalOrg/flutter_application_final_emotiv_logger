@@ -188,10 +188,9 @@ packages:
   dropbox_client:
     dependency: "direct main"
     description:
-      name: dropbox_client
-      sha256: "8833aa3c8934780adc110be5f4f031098131700a3b0b59ec038372bffb0c2c06"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/dropbox_client"
+      relative: true
+    source: path
     version: "1.2.2"
   encrypt:
     dependency: "direct main"
