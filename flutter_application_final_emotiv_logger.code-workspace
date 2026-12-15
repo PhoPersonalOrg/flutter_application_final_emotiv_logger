@@ -36,28 +36,20 @@
       "loadNpmCommands": false,
       "commands": [
         {
-          "name": "$(tools) Build",
-          "color": "#ed9600",
-          "tooltip": "Release build+run in terminal on the Flutter status-bar device",
-          "useVsCodeApi": true,
-          "command": "workbench.action.tasks.runTask",
-          "args": "Flutter: Build (release)"
-        },
-        {
-          "name": "$(play) Run",
+          "name": "$(play) Run (dev)",
           "color": "#4ec9b0",
-          "tooltip": "flutter run in terminal on the Flutter status-bar device",
+          "tooltip": "Profile build+run of Emotiv Logger DEV (separate iOS app; does not replace prod)",
           "useVsCodeApi": true,
           "command": "workbench.action.tasks.runTask",
-          "args": "Flutter: Run"
+          "args": "Flutter: Run (dev)"
         },
         {
-          "name": "$(debug-alt) Debug",
-          "color": "#569cd6",
-          "tooltip": "flutter run --debug in terminal on the Flutter status-bar device",
+          "name": "$(rocket) Deploy (release)",
+          "color": "#ed9600",
+          "tooltip": "Release build+run of prod Flutter Emotiv Logger (overwrites the data-collection app)",
           "useVsCodeApi": true,
           "command": "workbench.action.tasks.runTask",
-          "args": "Flutter: Debug"
+          "args": "Flutter: Deploy (release)"
         }
       ]
     }
