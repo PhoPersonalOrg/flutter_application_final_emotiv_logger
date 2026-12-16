@@ -16,11 +16,15 @@ class TimelineView extends StatelessWidget {
     super.key,
     required this.host,
     this.showOverview = true,
+    this.showDateTimeAxis = true,
     this.backgroundColor = const Color(0xFF0A0D12),
   });
 
   final TimelineTrackHost host;
   final bool showOverview;
+
+  /// When false, the host app draws its own [DateTimeAxisBar].
+  final bool showDateTimeAxis;
   final Color backgroundColor;
 
   TimelineController get controller => host.controller;
@@ -59,7 +63,7 @@ class TimelineView extends StatelessWidget {
                   ),
                 ),
               ),
-              DateTimeAxisBar(controller: controller),
+              if (showDateTimeAxis) DateTimeAxisBar(controller: controller),
             ],
           ),
         );
