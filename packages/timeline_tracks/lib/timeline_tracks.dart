@@ -1,7 +1,10 @@
 /// Reusable Flutter timeline track plot library (pyPhoTimeline-inspired).
 library;
 
+export 'src/axis/datetime_axis.dart';
+
 export 'src/core/detail_renderer.dart';
+export 'src/core/plot_insets.dart';
 export 'src/core/timeline_controller.dart';
 export 'src/core/timeline_track_host.dart';
 export 'src/core/track_datasource.dart';
@@ -29,6 +32,7 @@ export 'src/spectrogram/stft.dart';
 
 export 'src/util/downsample.dart';
 
+export 'src/widgets/datetime_axis_bar.dart';
 export 'src/widgets/overview_interval_strip.dart';
 export 'src/widgets/timeline_view.dart';
 export 'src/widgets/track_pane.dart';

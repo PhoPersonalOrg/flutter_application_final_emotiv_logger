@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../core/plot_insets.dart';
 import '../core/timeline_controller.dart';
 import '../core/timeline_track_host.dart';
+import 'datetime_axis_bar.dart';
 import 'overview_interval_strip.dart';
 import 'track_pane.dart';
 
@@ -57,6 +59,7 @@ class TimelineView extends StatelessWidget {
                   ),
                 ),
               ),
+              DateTimeAxisBar(controller: controller),
             ],
           ),
         );
@@ -93,8 +96,8 @@ class _TimelineGestureSurfaceState extends State<_TimelineGestureSurface> {
   void _zoomAt(Offset local, double factor) {
     final box = context.findRenderObject() as RenderBox?;
     final width = (box?.size.width ?? 1).clamp(1.0, 1e6);
-    const gutter = 34.0;
-    const rightPad = 6.0;
+    const gutter = TimelinePlotInsets.labelGutterWidth;
+    const rightPad = TimelinePlotInsets.rightPad;
     final plotW = (width - gutter - rightPad).clamp(1.0, width);
     final plotX = (local.dx - gutter).clamp(0.0, plotW);
     final t = widget.controller.xToTime(plotX, plotW);

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../core/detail_renderer.dart';
+import '../core/plot_insets.dart';
 import '../core/timeline_controller.dart';
 import '../core/timeline_track_host.dart';
 import '../core/track_interval.dart';
+import 'datetime_axis_bar.dart';
 
 /// One track row: title + detail [CustomPaint] driven by the shared viewport.
 class TrackPane extends StatefulWidget {
@@ -144,16 +146,19 @@ class _TrackPanePainter extends CustomPainter {
         canvas: canvas,
         size: size,
         controller: controller,
-        labelGutterWidth: 34,
-        rightPad: 6,
+        labelGutterWidth: TimelinePlotInsets.labelGutterWidth,
+        rightPad: TimelinePlotInsets.rightPad,
       ),
       interval,
       detail,
     );
+    paintDateTimeAxisGrid(canvas, size, controller);
     if (!controller.showNowLine) return;
     final now = controller.dataEnd;
     if (now == null || now < controller.tStart || now > controller.tEnd) return;
-    final x = 34 + controller.timeToX(now, (size.width - 34 - 6).clamp(1.0, size.width));
+    final plotWidth = (size.width - TimelinePlotInsets.labelGutterWidth - TimelinePlotInsets.rightPad)
+        .clamp(1.0, size.width);
+    final x = TimelinePlotInsets.labelGutterWidth + controller.timeToX(now, plotWidth);
     canvas.drawLine(
       Offset(x, 0),
       Offset(x, size.height),

@@ -67,6 +67,7 @@ void main(List<String> args) async {
       List<String> flags = [];
       List<String> frameworks = [];
       List<String> libraries = [];
+      String? cppLinkStdLib;
 
       var defines = <String, String?>{
         // copied from CMakeLists.txt.
@@ -96,8 +97,11 @@ void main(List<String> args) async {
 
       // Android
       if (targetOs == OS.android) {
-        // Add flag for 16k pages and static C++ STL so libc++_shared.so is not required.
-        flags.addAll(['-Wl,-z,max-page-size=16384', '-static-libstdc++']);
+        // 16 KB pages. Link libc++ statically: NDK r28 does not ship
+        // libc++_shared.so for every ABI, and -static-libstdc++ is ignored
+        // by the NDK clang driver.
+        flags.add('-Wl,-z,max-page-size=16384');
+        cppLinkStdLib = 'c++_static';
       }
 
       // WIN
@@ -162,6 +166,7 @@ void main(List<String> args) async {
         frameworks: frameworks,
         libraries: libraries,
         forcedIncludes: forcedIncludes,
+        cppLinkStdLib: cppLinkStdLib,
       );
 
       await builder.run(
