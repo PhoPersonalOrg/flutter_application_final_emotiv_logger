@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# Build Emotiv Logger and install it on a connected iPhone or iPad.
+#
+#   emotiv-logger devices
+#   emotiv-logger build dev iPhone15Pro
+#   emotiv-logger build release iPhone15Pro
+#   emotiv-logger install
+set -euo pipefail
+
+CMD_NAME="emotiv-logger"
+SCRIPT_PATH="$(realpath "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+
+IOS_DEVICE_PY=$(cat <<'PY'
+import json
+import sys
+
+mode = sys.argv[1]
+query = sys.argv[2] if len(sys.argv) > 2 else ""
+raw = sys.stdin.read()
+start = raw.find("[")
+end = raw.rfind("]")
+if start < 0 or end < start:
+    sys.stderr.write("error: xcdevice list did not return a device list\n")
+    sys.exit(1)
+try:
+    devices = json.loads(raw[start : end + 1])
+except json.JSONDecodeError as exc:
+    sys.stderr.write(f"error: could not parse xcdevice list: {exc}\n")
+    sys.exit(1)
+
+
+def alnum(value):
+    return "".join(ch for ch in value if ch.isalnum())
+
+
+def norm(value):
+    return alnum(value).lower()
+
+
+rows = []
+for device in devices:
+    if device.get("simulator"):
+        continue
+    if device.get("platform") != "com.apple.platform.iphoneos":
+        continue
+    if not device.get("available"):
+        continue
+    name = (device.get("name") or "").strip()
+    model = (device.get("modelName") or "").strip()
+    udid = (device.get("identifier") or "").strip()
+    if not udid:
+        continue
+    alias = alnum(model or name)
+    rows.append({"name": name, "model": model, "udid": udid, "alias": alias})
+
+
+def print_table(out):
+    if not rows:
+        out.write("No connected iPhones or iPads.\n")
+        return
+    headers = ("ALIAS", "NAME", "MODEL", "UDID")
+    data = [(row["alias"], row["name"], row["model"], row["udid"]) for row in rows]
+    widths = [len(cell) for cell in headers]
+    for row in data:
+        for index, cell in enumerate(row):
+            widths[index] = max(widths[index], len(cell))
+
+    def fmt(row):
+        return "  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip()
+
+    out.write(fmt(headers) + "\n")
+    for row in data:
+        out.write(fmt(row) + "\n")
+
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    print_table(sys.stderr)
+    sys.exit(1)
+
+
+if mode == "list":
+    print_table(sys.stdout)
+    sys.exit(0)
+if mode != "resolve":
+    sys.stderr.write(f"error: unknown device mode {mode}\n")
+    sys.exit(1)
+
+if not rows:
+    fail("error: no connected iPhone or iPad")
+
+query = query.strip()
+if not query:
+    if len(rows) == 1:
+        row = rows[0]
+        sys.stderr.write(f"Using {row['name']} ({row['alias']}, {row['udid']})\n")
+        sys.stdout.write(f"{row['udid']}\t{row['name']}\n")
+        sys.exit(0)
+    fail("error: more than one device is connected; pass a device name")
+
+if not norm(query):
+    fail(f"error: no connected device matches '{query}'")
+
+needle = norm(query)
+udid_hits = [row for row in rows if norm(row["udid"]) == needle]
+if udid_hits:
+    hits = udid_hits
+else:
+    name_hits = [row for row in rows if norm(row["name"]) == needle]
+    if name_hits:
+        hits = name_hits
+    else:
+        hits = [
+            row
+            for row in rows
+            if norm(row["model"]) == needle or norm(row["alias"]) == needle
+        ]
+
+if not hits:
+    fail(f"error: no connected device matches '{query}'")
+if len(hits) > 1:
+    fail(f"error: '{query}' matches more than one device")
+
+row = hits[0]
+sys.stdout.write(f"{row['udid']}\t{row['name']}\n")
+PY
+)
+
+usage() {
+  cat <<EOF
+Build Emotiv Logger and install it on a connected iPhone or iPad.
+
+Usage:
+  $CMD_NAME devices
+  $CMD_NAME build dev|release [device]
+  $CMD_NAME install
+
+Examples:
+  $CMD_NAME build dev iPhone15Pro
+  $CMD_NAME build release iPhone15Pro
+
+dev is a profile build of Emotiv Logger DEV (com.PhoHale.flutterEmotivLogger.dev).
+release (alias: prod) is Flutter Emotiv Logger (com.PhoHale.flutterEmotivLogger).
+Profile is used for dev so the icon still opens after this command exits.
+Both can stay on the phone at the same time.
+
+Requires a .env file in the repo (copy .env.example and set DROPBOX_APP_KEY).
+If device is omitted and exactly one phone or iPad is connected, that device is used.
+EOF
+}
+
+require_tools() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "error: iOS builds require macOS" >&2
+    exit 1
+  fi
+  if ! command -v xcrun >/dev/null 2>&1; then
+    echo "error: xcrun is not on PATH (install Xcode)" >&2
+    exit 1
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "error: python3 is required to read the device list" >&2
+    exit 1
+  fi
+}
+
+ios_device() {
+  local mode="$1"
+  local query="${2:-}"
+  xcrun xcdevice list | python3 -c "$IOS_DEVICE_PY" "$mode" "$query"
+}
+
+install_cli() {
+  local dest="$HOME/.local/bin/$CMD_NAME"
+  mkdir -p "$HOME/.local/bin"
+  ln -sfn "$SCRIPT_PATH" "$dest"
+  echo "Installed $dest -> $SCRIPT_PATH"
+}
+
+do_build() {
+  local flavor="${1:-}"
+  local device="${2:-}"
+  if [[ $# -lt 1 || $# -gt 2 ]]; then
+    usage >&2
+    exit 1
+  fi
+
+  local flavor_lc mode
+  flavor_lc="$(printf '%s' "$flavor" | tr '[:upper:]' '[:lower:]')"
+  case "$flavor_lc" in
+    dev) mode="profile" ;;
+    release|prod) mode="release" ;;
+    *)
+      echo "error: flavor must be dev or release" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+
+  require_tools
+  if ! command -v fvm >/dev/null 2>&1; then
+    echo "error: fvm is not on PATH" >&2
+    exit 1
+  fi
+
+  cd "$ROOT"
+  if [[ ! -f .env ]]; then
+    echo "Missing .env — copy .env.example to .env and set DROPBOX_APP_KEY:" >&2
+    echo "  cp .env.example .env" >&2
+    exit 1
+  fi
+
+  local line udid device_label app bundle_id build_time
+  line="$(ios_device resolve "$device")"
+  udid="${line%%$'\t'*}"
+  device_label="${line#*$'\t'}"
+  app="$ROOT/build/ios/iphoneos/Runner.app"
+  build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  echo "Building Emotiv Logger ${flavor_lc} (${mode}) for ${device_label} (${udid})…"
+  fvm flutter build ios "--${mode}" \
+    --dart-define-from-file=.env \
+    --dart-define="BUILD_TIME=${build_time}"
+
+  if [[ ! -d "$app" ]]; then
+    echo "error: built app not found at $app" >&2
+    exit 1
+  fi
+
+  echo "Installing ${app}…"
+  fvm flutter install -d "$udid" "--${mode}"
+  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
+  echo "Launching ${bundle_id}…"
+  # Replace an already-running copy so the phone opens this build.
+  xcrun devicectl device process launch --terminate-existing --device "$udid" "$bundle_id"
+  echo "Installed and launched ${bundle_id} on ${device_label}."
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    ""|-h|--help|help)
+      usage
+      ;;
+    devices)
+      if [[ $# -ne 1 ]]; then
+        usage >&2
+        exit 1
+      fi
+      require_tools
+      ios_device list
+      ;;
+    install)
+      if [[ $# -ne 1 ]]; then
+        usage >&2
+        exit 1
+      fi
+      require_tools
+      install_cli
+      ;;
+    build)
+      shift
+      do_build "$@"
+      ;;
+    *)
+      echo "error: unknown command '$cmd'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi
