@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build Emotiv Logger and install it on a connected iPhone or iPad.
 #
-#   emotiv-logger devices
-#   emotiv-logger build dev iPhone15Pro
-#   emotiv-logger build release iPhone15Pro
-#   emotiv-logger install
+#   flutter-emotiv devices
+#   flutter-emotiv build dev iPhone15Pro
+#   flutter-emotiv build release iPhone15Pro
+#   flutter-emotiv install
 set -euo pipefail
 
-CMD_NAME="emotiv-logger"
+CMD_NAME="flutter-emotiv"
 SCRIPT_PATH="$(realpath "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
 
