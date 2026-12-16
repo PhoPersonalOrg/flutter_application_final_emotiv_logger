@@ -36,8 +36,8 @@ class AcquisitionSession {
     LiveSessionSync? liveSync,
     Future<BookmarkStoreState> Function()? loadBookmarks,
     Future<String?> Function(String bookmarkId)? readPassword,
-  })  : _settings = initialSettings ?? const AppSettings(),
-        _persistSettings = persistSettings {
+  }) : _settings = initialSettings ?? const AppSettings(),
+       _persistSettings = persistSettings {
     _preferredId = _settings.preferredDeviceId;
     _preferredName = _settings.preferredDeviceName;
     _hub = SampleHub(onHealth: _mutateHealth);
@@ -45,11 +45,12 @@ class AcquisitionSession {
     _xdf = XdfSink(hub: _hub, onHealth: _mutateHealth);
     _lsl = LslSink(hub: _hub, onHealth: _mutateHealth);
     _network = NetworkSink(hub: _hub, onHealth: _mutateAndPublishHealth);
-    _liveSync = liveSync ??
+    _liveSync =
+        liveSync ??
         LiveSessionSync(
           dropbox: dropboxSync ?? DropboxSync(),
-          loadBookmarks: loadBookmarks ??
-              () async => const BookmarkStoreState(),
+          loadBookmarks:
+              loadBookmarks ?? () async => const BookmarkStoreState(),
           readPassword: readPassword ?? ((_) async => null),
           onStatus: _onLiveSyncStatus,
         );
@@ -59,8 +60,9 @@ class AcquisitionSession {
   final Future<void> Function(AppSettings settings)? _persistSettings;
   late final LiveSessionSync _liveSync;
 
-  final _stateController =
-      StreamController<AcquisitionState>.broadcast(sync: true);
+  final _stateController = StreamController<AcquisitionState>.broadcast(
+    sync: true,
+  );
   final _identityResolver = DeviceIdentityResolver();
   final _decode = DecodePipeline();
 
@@ -80,6 +82,7 @@ class AcquisitionSession {
   StreamSubscription? _scanActiveSub;
   Timer? _rateTimer;
   Timer? _reconnectTimer;
+  Timer? _silenceTimer;
 
   AppSettings _settings;
   AcquisitionState _state = const AcquisitionIdle();
@@ -96,6 +99,23 @@ class AcquisitionSession {
   int? _negotiatedMtu;
   bool _acceptPackets = false;
   bool _userStopRequested = false;
+
+  /// True while [_prepareAndStreamBody] is on the stack, including file open.
+  /// Silence recovery waits this out so a reconnect cannot race prepare.
+  bool _prepareInProgress = false;
+
+  /// Raw `81072f41` notifications since the latest CCCD enable (not decodes).
+  int _rawEegNotifies = 0;
+  bool _silenceRetoggleUsed = false;
+
+  /// One automatic reconnect per user connect. Link-loss clears it; the
+  /// silence path sets it and asks [_onLinkLost] to preserve it.
+  bool _silenceReconnectUsed = false;
+  bool _silenceReconnectPending = false;
+
+  BluetoothCharacteristic? _dataStreamChar;
+  BluetoothCharacteristic? _legacyMotionChar;
+  BluetoothCharacteristic? _batteryChar;
   bool _autoConnectPreferred = false;
   bool _autoConnectClaimed = false;
   bool _pendingDiscoveredClear = false;
@@ -236,10 +256,7 @@ class AcquisitionSession {
             _pendingDiscoveredClear = false;
             try {
               for (final d in FlutterBluePlus.connectedDevices) {
-                _considerScanResult(
-                  d,
-                  _rssi[d.remoteId.str] ?? 0,
-                );
+                _considerScanResult(d, _rssi[d.remoteId.str] ?? 0);
               }
             } catch (_) {}
           }
@@ -310,6 +327,10 @@ class AcquisitionSession {
     _autoConnectClaimed = false;
     _userStopRequested = false;
     _reconnectAttempt = 0;
+    _silenceReconnectUsed = false;
+    _silenceRetoggleUsed = false;
+    _silenceReconnectPending = false;
+    _cancelSilenceWatch();
     final epoch = _bumpEpoch();
     await _stopScanRadio();
     await _connectDevice(device, epoch: epoch);
@@ -462,17 +483,9 @@ class AcquisitionSession {
   }) async {
     if (!_isEpochCurrent(epoch)) return;
     final displayName = _resolvedDeviceName(device);
-    _emit(
-      AcquisitionConnecting(
-        deviceName: displayName,
-        health: _health,
-      ),
-    );
+    _emit(AcquisitionConnecting(deviceName: displayName, health: _health));
     // Pin the process for connect+prepare+stream (kept through Reconnecting).
-    await StreamingForegroundService.ensureStarted(
-      displayName,
-      epoch: epoch,
-    );
+    await StreamingForegroundService.ensureStarted(displayName, epoch: epoch);
     try {
       // Drop any half-open OS link before a fresh connect attempt.
       try {
@@ -508,6 +521,10 @@ class AcquisitionSession {
 
   /// Negotiate `ATT_MTU >= 87` (required for `84B` `81072f41` super-frames) and
   /// `7.5–10 ms` low-latency connection interval (`ConnectionPriority.high`).
+  ///
+  /// Android can request the MTU. Apple exchanges it asynchronously with no
+  /// request API, so [_waitForAttMtu] (called just before CCCD) is what
+  /// actually blocks the subscribe.
   Future<void> _negotiateLinkParameters(BluetoothDevice device) async {
     _negotiatedMtu = null;
     if (Platform.isAndroid) {
@@ -517,31 +534,48 @@ class AcquisitionSession {
         );
       } catch (_) {}
 
-      var mtu = device.mtuNow;
-      if (mtu < EmotivBleUuids.minAttMtu) {
+      if (device.mtuNow < EmotivBleUuids.minAttMtu) {
         try {
-          mtu = await device.requestMtu(EmotivBleUuids.preferredRequestMtu);
-        } catch (_) {
-          mtu = device.mtuNow;
-        }
-      }
-      _negotiatedMtu = mtu;
-      if (mtu < EmotivBleUuids.minAttMtu) {
-        _mutateHealth(
-          (h) => h.copyWith(
-            decodeMessage:
-                'Warning: negotiated ATT_MTU=$mtu (< ${EmotivBleUuids.minAttMtu}); '
-                '84-byte combined EEG+Motion notifications may be truncated.',
-          ),
-        );
-      }
-    } else {
-      final cachedMtu = device.mtuNow;
-      if (cachedMtu > 23) {
-        _negotiatedMtu = cachedMtu;
+          await device.requestMtu(EmotivBleUuids.preferredRequestMtu);
+        } catch (_) {}
       }
     }
+    _negotiatedMtu = device.mtuNow;
   }
+
+  /// Block until the headset's ATT MTU can carry an 84-byte super-frame, or
+  /// [StreamSilencePolicy.mtuWait] elapses. Always returns the latest MTU,
+  /// including the default 23, so the Health card can show a bad first link.
+  Future<int> _waitForAttMtu(BluetoothDevice device) async {
+    if (device.mtuNow >= EmotivBleUuids.minAttMtu) return device.mtuNow;
+
+    final completer = Completer<int>();
+    final sub = device.mtu.listen(
+      (mtu) {
+        if (mtu >= EmotivBleUuids.minAttMtu && !completer.isCompleted) {
+          completer.complete(mtu);
+        }
+      },
+      onError: (Object _) {
+        if (!completer.isCompleted) completer.complete(device.mtuNow);
+      },
+    );
+    if (device.mtuNow >= EmotivBleUuids.minAttMtu && !completer.isCompleted) {
+      completer.complete(device.mtuNow);
+    }
+    try {
+      return await completer.future.timeout(
+        StreamSilencePolicy.mtuWait,
+        onTimeout: () => device.mtuNow,
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  String _lowMtuWarning(int mtu) =>
+      'Warning: negotiated ATT_MTU=$mtu (< ${EmotivBleUuids.minAttMtu}); '
+      '84-byte combined EEG+Motion notifications may be truncated.';
 
   /// Hard ceiling for Preparing. Anything past this (native channel hang,
   /// missing CCCD callback, etc.) must fail out — never leave the UI stuck.
@@ -556,6 +590,7 @@ class AcquisitionSession {
     final initialName = _resolvedDeviceName(device);
     _emitPreparing(initialName, phase: 'Starting decode…');
 
+    _prepareInProgress = true;
     try {
       await _prepareAndStreamBody(
         device,
@@ -572,8 +607,9 @@ class AcquisitionSession {
       );
     } catch (e) {
       if (!_isEpochCurrent(epoch)) return;
-      final name =
-          initialName.isEmpty ? (_preferredName ?? 'device') : initialName;
+      final name = initialName.isEmpty
+          ? (_preferredName ?? 'device')
+          : initialName;
       // Leave Preparing BEFORE any recovery I/O. Disconnect/LSL destroy can
       // hang on native invokes; the chip must not stay stuck waiting for them.
       if (resumeReconnectOnFailure && !_userStopRequested) {
@@ -583,6 +619,8 @@ class AcquisitionSession {
       }
       _emitToScanningWithError('Prepare failed: $e');
       unawaited(_prepareFailureCleanup(device));
+    } finally {
+      _prepareInProgress = false;
     }
   }
 
@@ -618,10 +656,7 @@ class AcquisitionSession {
     // Persist preferred device off the critical path (prefs I/O must not
     // pin Preparing).
     unawaited(
-      _rememberPreferred(
-        id: device.remoteId.str,
-        name: _identity!.deviceName,
-      ),
+      _rememberPreferred(id: device.remoteId.str, name: _identity!.deviceName),
     );
     if (!_isEpochCurrent(epoch)) return;
 
@@ -696,7 +731,9 @@ class AcquisitionSession {
       );
     }
 
-    // Enter Streaming before LSL/network — never gate on those features.
+    // Packets were accepted at CCCD time. Reaffirm after file open so a
+    // split-style gap cannot leave the gate closed, then enter Streaming
+    // before LSL/network — never gate on those features.
     _acceptPackets = true;
     _reconnectAttempt = 0;
     _startRateMonitor();
@@ -712,9 +749,17 @@ class AcquisitionSession {
     );
 
     if (!_isEpochCurrent(epoch)) return;
-    final streamingName =
-        initialName.isEmpty ? _identity!.deviceName : initialName;
-    _mutateHealth((h) => h.copyWith(clearDecodeMessage: true));
+    final streamingName = initialName.isEmpty
+        ? _identity!.deviceName
+        : initialName;
+    final mtuNow = _negotiatedMtu;
+    final lowMtu = mtuNow != null && mtuNow < EmotivBleUuids.minAttMtu;
+    _mutateHealth(
+      (h) => h.copyWith(
+        clearDecodeMessage: !lowMtu,
+        decodeMessage: lowMtu ? _lowMtuWarning(mtuNow) : null,
+      ),
+    );
     _emit(
       AcquisitionStreaming(
         deviceName: streamingName,
@@ -726,10 +771,7 @@ class AcquisitionSession {
     );
 
     // Idempotent: covers reconnect path that skips Connecting.
-    await StreamingForegroundService.ensureStarted(
-      streamingName,
-      epoch: epoch,
-    );
+    await StreamingForegroundService.ensureStarted(streamingName, epoch: epoch);
 
     // LSL / network / live sync are optional and feature-flagged.
     if (AcquisitionFeatureFlags.lsl) {
@@ -880,14 +922,11 @@ class AcquisitionSession {
     if (headsetConfigChar != null) {
       try {
         final cfgBytes = await headsetConfigChar.read().timeout(bleStep);
-        parsedCfg = HeadsetConfig.parse(
-          cfgBytes,
-          headsetFirmware: headsetFw,
-        );
+        parsedCfg = HeadsetConfig.parse(cfgBytes, headsetFirmware: headsetFw);
       } catch (_) {}
     }
-    _headsetConfig = parsedCfg ??
-        HeadsetConfig.bleDefaults(headsetFirmware: headsetFw);
+    _headsetConfig =
+        parsedCfg ?? HeadsetConfig.bleDefaults(headsetFirmware: headsetFw);
 
     // 4. Resolve V2 (fw <= 0x073E) or V4 (fw >= 0x073F) key schedule.
     _identity = _identityResolver.resolveBleIdentity(
@@ -919,17 +958,44 @@ class AcquisitionSession {
     );
 
     if (!_isEpochCurrent(epoch)) return;
+
+    // Cortex Qt waits until ATT_MTU can carry 84-byte frames, then 1000 ms
+    // with no other GATT, before any CCCD write (03_BLE_GATT_Protocol.md §6.2).
+    _emitPreparing(name, phase: 'Waiting for ATT MTU…');
+    final mtu = await _waitForAttMtu(device);
+    if (!_isEpochCurrent(epoch)) return;
+    _negotiatedMtu = mtu;
+    if (mtu < EmotivBleUuids.minAttMtu) {
+      debugPrint('[prepare] ${_lowMtuWarning(mtu)}');
+      _mutateHealth((h) => h.copyWith(decodeMessage: _lowMtuWarning(mtu)));
+    }
+
+    _emitPreparing(name, phase: 'Waiting for headset to settle…');
+    await Future<void>.delayed(StreamSilencePolicy.cortexSettle);
+    if (!_isEpochCurrent(epoch)) return;
     _emitPreparing(name, phase: 'Enabling EEG notifications…');
 
     // 5. Subscribe CCCD 0x2902 (01 00) on 81072f41 (and 81072f42 if present / fw <= 0x0710).
     // Zero challenge/unlock writes are sent on EPOC X.
-    // Listen before setNotify so a late CCCD callback cannot drop the first frames;
-    // race notify completion against the step budget so a missing OnDescriptorWritten
+    // Battery notify is last so it cannot sit ahead of the EEG CCCD.
+    // Listen before setNotify so a late CCCD callback cannot drop the first frames.
+    // `onValueReceived` does not replay `lastValue`, so a cached payload cannot
+    // look like a live notification and cancel the silence watch.
+    // Race notify completion against the step budget so a missing OnDescriptorWritten
     // cannot hang Preparing past [bleStep].
+    _dataStreamChar = dataStreamChar;
+    _legacyMotionChar = legacyMotionChar;
+    _batteryChar = batteryChar;
+    _rawEegNotifies = 0;
+    _silenceRetoggleUsed = false;
+    _acceptPackets = true;
+
     final streamUuid = dataStreamChar.uuid.toString();
     _linkSubs.add(
-      dataStreamChar.lastValueStream.listen((data) {
-        if (!_acceptPackets || data.isEmpty) return;
+      dataStreamChar.onValueReceived.listen((data) {
+        if (data.isEmpty) return;
+        _noteEegRadioPacket();
+        if (!_acceptPackets) return;
         _enqueueRaw(PacketKind.eeg, data, characteristicUuid: streamUuid);
       }),
     );
@@ -940,12 +1006,14 @@ class AcquisitionSession {
         'EEG setNotifyValue timed out after ${bleStep.inSeconds}s',
       );
     }
+    if (!_isEpochCurrent(epoch)) return;
+    _armSilenceWatch(epoch: epoch);
 
     if (legacyMotionChar != null) {
       final motionUuid = legacyMotionChar.uuid.toString();
       try {
         _linkSubs.add(
-          legacyMotionChar.lastValueStream.listen((data) {
+          legacyMotionChar.onValueReceived.listen((data) {
             if (!_acceptPackets || data.isEmpty) return;
             _enqueueRaw(
               PacketKind.motion,
@@ -980,6 +1048,95 @@ class AcquisitionSession {
     if (percent == null) return;
     _mutateHealth((h) => h.copyWith(batteryPercent: percent));
     _refreshStreamingHealth();
+  }
+
+  void _noteEegRadioPacket() {
+    final first = _rawEegNotifies == 0;
+    _rawEegNotifies++;
+    _cancelSilenceWatch();
+    if (!first) return;
+    _silenceRetoggleUsed = false;
+    _silenceReconnectUsed = false;
+    final message = _health.decodeMessage;
+    final clear =
+        message == StreamSilencePolicy.retoggleMessage ||
+        message == StreamSilencePolicy.powerCycleHint ||
+        (message != null && message.startsWith('Warning: negotiated ATT_MTU='));
+    if (!clear) return;
+    _mutateHealth((h) => h.copyWith(clearDecodeMessage: true));
+    _refreshStreamingHealth();
+  }
+
+  void _cancelSilenceWatch() {
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+  }
+
+  void _armSilenceWatch({required int epoch}) {
+    _cancelSilenceWatch();
+    if (_rawEegNotifies > 0 || !_isEpochCurrent(epoch)) return;
+    _silenceTimer = Timer(StreamSilencePolicy.waitForFirstNotify, () {
+      unawaited(_onStreamSilence(epoch: epoch));
+    });
+  }
+
+  Future<void> _onStreamSilence({required int epoch}) async {
+    if (!_isEpochCurrent(epoch) || _userStopRequested) return;
+    if (_rawEegNotifies > 0) return;
+    if (_prepareInProgress ||
+        _state is AcquisitionPreparing ||
+        _state is AcquisitionConnecting) {
+      _silenceTimer = Timer(const Duration(milliseconds: 200), () {
+        unawaited(_onStreamSilence(epoch: epoch));
+      });
+      return;
+    }
+    if (_state is! AcquisitionStreaming) return;
+
+    final action = StreamSilencePolicy.next(
+      rawNotifies: _rawEegNotifies,
+      retoggleUsed: _silenceRetoggleUsed,
+      reconnectUsed: _silenceReconnectUsed,
+    );
+    switch (action) {
+      case null:
+        return;
+      case StreamSilenceAction.retoggleCccd:
+        _silenceRetoggleUsed = true;
+        debugPrint('[stream] ${StreamSilencePolicy.retoggleMessage}');
+        _mutateHealth(
+          (h) => h.copyWith(decodeMessage: StreamSilencePolicy.retoggleMessage),
+        );
+        _refreshStreamingHealth();
+        final char = _dataStreamChar;
+        if (char != null) {
+          try {
+            await char
+                .setNotifyValue(false)
+                .timeout(StreamSilencePolicy.notifyDisableTimeout);
+          } catch (_) {}
+          await Future<void>.delayed(StreamSilencePolicy.cccdRetoggleGap);
+          if (!_isEpochCurrent(epoch) || _rawEegNotifies > 0) return;
+          try {
+            await char.setNotifyValue(true).timeout(const Duration(seconds: 2));
+          } catch (_) {}
+        }
+        if (!_isEpochCurrent(epoch) || _rawEegNotifies > 0) return;
+        _armSilenceWatch(epoch: epoch);
+      case StreamSilenceAction.reconnectOnce:
+        debugPrint('[stream] no EEG after CCCD retoggle; reconnecting once');
+        _silenceReconnectUsed = true;
+        _silenceReconnectPending = true;
+        _cancelSilenceWatch();
+        await _onLinkLost();
+      case StreamSilenceAction.showPowerCycleHint:
+        _cancelSilenceWatch();
+        debugPrint('[stream] ${StreamSilencePolicy.powerCycleHint}');
+        _mutateHealth(
+          (h) => h.copyWith(decodeMessage: StreamSilencePolicy.powerCycleHint),
+        );
+        _refreshStreamingHealth();
+    }
   }
 
   void _enqueueRaw(
@@ -1081,11 +1238,22 @@ class AcquisitionSession {
   }
 
   Future<void> _onLinkLost() async {
-    if (_userStopRequested) return;
-    if (!BleFsmPolicy.canHandleLinkLost(_state)) return;
+    if (_userStopRequested || !BleFsmPolicy.canHandleLinkLost(_state)) {
+      _silenceReconnectPending = false;
+      return;
+    }
+
+    final preserveSilenceReconnect = _silenceReconnectPending;
+    _silenceReconnectPending = false;
+    _cancelSilenceWatch();
+    if (!preserveSilenceReconnect) {
+      _silenceReconnectUsed = false;
+      _silenceRetoggleUsed = false;
+    }
 
     final epoch = _bumpEpoch();
-    final name = _preferredName ??
+    final name =
+        _preferredName ??
         (_device != null ? _resolvedDeviceName(_device!) : 'device');
     _acceptPackets = false;
     await _orderedTeardown(disconnectBle: false);
@@ -1170,6 +1338,8 @@ class AcquisitionSession {
     }
 
     try {
+      await _disableStreamNotifications();
+      if (!_isEpochCurrent(epoch) || _userStopRequested) return;
       try {
         await device.disconnect();
       } catch (_) {}
@@ -1298,7 +1468,8 @@ class AcquisitionSession {
         adapterState == BluetoothAdapterState.unauthorized) {
       _emit(
         AcquisitionFailed(
-          message: 'Bluetooth is $adapterState. Turn it on and allow '
+          message:
+              'Bluetooth is $adapterState. Turn it on and allow '
               'nearby-device permission, then scan again.',
           health: _health,
         ),
@@ -1339,10 +1510,9 @@ class AcquisitionSession {
       _advNames[id] = resolvedAdv;
     }
     final name = _resolvedDeviceName(device);
-    final isPreferred = id == _preferredId ||
-        (_preferredName != null &&
-            name.isNotEmpty &&
-            name == _preferredName);
+    final isPreferred =
+        id == _preferredId ||
+        (_preferredName != null && name.isNotEmpty && name == _preferredName);
 
     final candidate = _identityResolver.isEmotivScanCandidate(
       name,
@@ -1362,26 +1532,27 @@ class AcquisitionSession {
   }
 
   List<DiscoveredDevice> _buildDeviceList() {
-    final devices = _discovered.entries.map((e) {
-      final name = _resolvedDeviceName(e.value);
-      final parsed = _identityResolver.tryParseAdvertisement(name);
-      return DiscoveredDevice(
-        id: e.key,
-        name: name.isEmpty ? '(unnamed EPOC X)' : name,
-        rssi: _rssi[e.key],
-        serialHex: parsed?.serialHex,
-        isPreferred: e.key == _preferredId ||
-            (_preferredName != null && name == _preferredName),
-      );
-    }).toList()
-      ..sort((a, b) {
-        if (a.isPreferred != b.isPreferred) {
-          return a.isPreferred ? -1 : 1;
-        }
-        final ar = a.rssi ?? -999;
-        final br = b.rssi ?? -999;
-        return br.compareTo(ar);
-      });
+    final devices =
+        _discovered.entries.map((e) {
+          final name = _resolvedDeviceName(e.value);
+          final parsed = _identityResolver.tryParseAdvertisement(name);
+          return DiscoveredDevice(
+            id: e.key,
+            name: name.isEmpty ? '(unnamed EPOC X)' : name,
+            rssi: _rssi[e.key],
+            serialHex: parsed?.serialHex,
+            isPreferred:
+                e.key == _preferredId ||
+                (_preferredName != null && name == _preferredName),
+          );
+        }).toList()..sort((a, b) {
+          if (a.isPreferred != b.isPreferred) {
+            return a.isPreferred ? -1 : 1;
+          }
+          final ar = a.rssi ?? -999;
+          final br = b.rssi ?? -999;
+          return br.compareTo(ar);
+        });
     return devices;
   }
 
@@ -1455,10 +1626,38 @@ class AcquisitionSession {
   Future<void> _forceDisconnect(BluetoothDevice? device) async {
     final target = device ?? _device;
     if (target == null) return;
+    await _disableStreamNotifications();
     try {
       await target
           .disconnect(queue: false, timeout: 5)
           .timeout(const Duration(seconds: 6));
+    } catch (_) {}
+  }
+
+  /// Cortex NRF writes CCCD `00 00` before disconnect so the next first
+  /// connect is not a headset that still owns a dead session. Each write is
+  /// bounded; a dead link skips the writes entirely.
+  Future<void> _disableStreamNotifications() async {
+    final device = _device;
+    final chars = <BluetoothCharacteristic>[
+      ?_dataStreamChar,
+      ?_legacyMotionChar,
+      ?_batteryChar,
+    ];
+    _dataStreamChar = null;
+    _legacyMotionChar = null;
+    _batteryChar = null;
+    if (chars.isEmpty || device == null || device.isDisconnected) return;
+    try {
+      await Future.wait(
+        chars.map((c) async {
+          try {
+            await c
+                .setNotifyValue(false)
+                .timeout(StreamSilencePolicy.notifyDisableTimeout);
+          } catch (_) {}
+        }),
+      ).timeout(const Duration(seconds: 1));
     } catch (_) {}
   }
 
@@ -1467,6 +1666,7 @@ class AcquisitionSession {
   /// has already left [AcquisitionPreparing].
   Future<void> _prepareFailureCleanup(BluetoothDevice device) async {
     _acceptPackets = false;
+    _cancelSilenceWatch();
     _rateTimer?.cancel();
     _rateTimer = null;
     try {
@@ -1530,13 +1730,15 @@ class AcquisitionSession {
 
   /// Ordered teardown: stop packets → cancel notifies → flush CSV/XDF → close LSL → disconnect.
   Future<void> _orderedTeardown({required bool disconnectBle}) async {
-    final name = _preferredName ??
+    final name =
+        _preferredName ??
         (_device != null ? _resolvedDeviceName(_device!) : '');
     if (disconnectBle && (_state is AcquisitionStreaming || _device != null)) {
       _emit(AcquisitionStopping(deviceName: name, health: _health));
     }
 
     _acceptPackets = false;
+    _cancelSilenceWatch();
     _rateTimer?.cancel();
     _rateTimer = null;
     await _scanSubs.cancelAll();
@@ -1602,9 +1804,7 @@ class AcquisitionSession {
     }
   }
 
-  void _mutateHealth(
-    AcquisitionHealth Function(AcquisitionHealth) fn,
-  ) {
+  void _mutateHealth(AcquisitionHealth Function(AcquisitionHealth) fn) {
     _health = fn(_health);
   }
 

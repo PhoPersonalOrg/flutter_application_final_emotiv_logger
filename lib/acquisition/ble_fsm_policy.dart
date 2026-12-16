@@ -32,6 +32,47 @@ abstract final class BleFsmPolicy {
   static bool claimAutoConnect({
     required bool enabled,
     required bool alreadyClaimed,
-  }) =>
-      enabled && !alreadyClaimed;
+  }) => enabled && !alreadyClaimed;
+}
+
+/// What to do when `81072f41` has produced no notifications since CCCD `01 00`.
+enum StreamSilenceAction {
+  /// Write CCCD off, wait, write it on again (one rising edge).
+  retoggleCccd,
+
+  /// Drop the link and reconnect once through the normal reconnect path.
+  reconnectOnce,
+
+  /// Stay connected and tell the user to power-cycle the headset.
+  showPowerCycleHint,
+}
+
+/// First-connect silence recovery. Pure so tests can step it without a radio.
+///
+/// Each link may retoggle once. A user-level connect may reconnect once.
+/// After that, the hint is terminal — the sequence must not loop.
+abstract final class StreamSilencePolicy {
+  static const waitForFirstNotify = Duration(milliseconds: 1500);
+  static const cccdRetoggleGap = Duration(milliseconds: 300);
+  static const cortexSettle = Duration(seconds: 1);
+  static const mtuWait = Duration(seconds: 2);
+  static const notifyDisableTimeout = Duration(milliseconds: 800);
+
+  static const retoggleMessage = 'No EEG packets yet. Toggling notifications…';
+
+  static const powerCycleHint =
+      'Headset is connected but not sending EEG. Power the headset off and on.';
+
+  /// [rawNotifies] counts `81072f41` payloads, not successful decodes.
+  /// Returns null once any notification has arrived.
+  static StreamSilenceAction? next({
+    required int rawNotifies,
+    required bool retoggleUsed,
+    required bool reconnectUsed,
+  }) {
+    if (rawNotifies > 0) return null;
+    if (!retoggleUsed) return StreamSilenceAction.retoggleCccd;
+    if (!reconnectUsed) return StreamSilenceAction.reconnectOnce;
+    return StreamSilenceAction.showPowerCycleHint;
+  }
 }

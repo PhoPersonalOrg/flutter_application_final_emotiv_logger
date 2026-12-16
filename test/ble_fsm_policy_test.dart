@@ -42,10 +42,7 @@ void main() {
     test('canHandleLinkLost only for Streaming and Reconnecting', () {
       expect(
         BleFsmPolicy.canHandleLinkLost(
-          const AcquisitionPreparing(
-            deviceName: 'x',
-            sessionDir: '',
-          ),
+          const AcquisitionPreparing(deviceName: 'x', sessionDir: ''),
         ),
         isFalse,
       );
@@ -55,14 +52,9 @@ void main() {
         ),
         isFalse,
       );
+      expect(BleFsmPolicy.canHandleLinkLost(const AcquisitionIdle()), isFalse);
       expect(
-        BleFsmPolicy.canHandleLinkLost(const AcquisitionIdle()),
-        isFalse,
-      );
-      expect(
-        BleFsmPolicy.canHandleLinkLost(
-          const AcquisitionScanning(devices: []),
-        ),
+        BleFsmPolicy.canHandleLinkLost(const AcquisitionScanning(devices: [])),
         isFalse,
       );
       expect(
@@ -95,15 +87,11 @@ void main() {
         isTrue,
       );
       expect(
-        BleFsmPolicy.canConnect(
-          const AcquisitionFailed(message: 'x'),
-        ),
+        BleFsmPolicy.canConnect(const AcquisitionFailed(message: 'x')),
         isTrue,
       );
       expect(
-        BleFsmPolicy.canConnect(
-          const AcquisitionConnecting(deviceName: 'x'),
-        ),
+        BleFsmPolicy.canConnect(const AcquisitionConnecting(deviceName: 'x')),
         isFalse,
       );
       expect(
@@ -150,6 +138,61 @@ void main() {
       );
     });
 
+    test('silence recovery retoggles, reconnects once, then hints', () {
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 0,
+          retoggleUsed: false,
+          reconnectUsed: false,
+        ),
+        StreamSilenceAction.retoggleCccd,
+      );
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 0,
+          retoggleUsed: true,
+          reconnectUsed: false,
+        ),
+        StreamSilenceAction.reconnectOnce,
+      );
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 0,
+          retoggleUsed: true,
+          reconnectUsed: true,
+        ),
+        StreamSilenceAction.showPowerCycleHint,
+      );
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 0,
+          retoggleUsed: false,
+          reconnectUsed: true,
+        ),
+        StreamSilenceAction.retoggleCccd,
+      );
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 1,
+          retoggleUsed: false,
+          reconnectUsed: false,
+        ),
+        isNull,
+      );
+      expect(
+        StreamSilencePolicy.next(
+          rawNotifies: 4,
+          retoggleUsed: true,
+          reconnectUsed: true,
+        ),
+        isNull,
+      );
+      expect(
+        StreamSilencePolicy.powerCycleHint,
+        contains('Power the headset off and on'),
+      );
+    });
+
     test('canStartScan from Idle Failed Scanning only', () {
       expect(BleFsmPolicy.canStartScan(const AcquisitionIdle()), isTrue);
       expect(
@@ -161,9 +204,7 @@ void main() {
         isTrue,
       );
       expect(
-        BleFsmPolicy.canStartScan(
-          const AcquisitionConnecting(deviceName: 'x'),
-        ),
+        BleFsmPolicy.canStartScan(const AcquisitionConnecting(deviceName: 'x')),
         isFalse,
       );
     });
@@ -172,7 +213,11 @@ void main() {
   group('AcquisitionScanning soft error', () {
     test('connect failure shape keeps devices and errorMessage', () {
       const devices = [
-        DiscoveredDevice(id: 'aa:bb', name: 'EPOCX (E50202E9)', isPreferred: true),
+        DiscoveredDevice(
+          id: 'aa:bb',
+          name: 'EPOCX (E50202E9)',
+          isPreferred: true,
+        ),
       ];
       final scanning = AcquisitionScanning(
         devices: devices,
