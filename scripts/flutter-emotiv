@@ -171,6 +171,21 @@ ios_device() {
   xcrun xcdevice list | python3 -c "$IOS_DEVICE_PY" "$mode" "$query"
 }
 
+# Codesign and provisioning errors are easier to read in Xcode than in the Flutter log.
+open_xcode_after_build_failure() {
+  local project="$ROOT/ios/Runner.xcworkspace"
+  if [[ ! -e "$project" && -e "$ROOT/ios/Runner.xcodeproj" ]]; then
+    project="$ROOT/ios/Runner.xcodeproj"
+  fi
+  echo "Build failed. Opening ${project} in Xcode…" >&2
+  if [[ -e "$project" ]]; then
+    open -a Xcode "$project" || true
+  else
+    echo "error: Xcode project not found at ${project}" >&2
+  fi
+  exit 1
+}
+
 install_cli() {
   local dest="$HOME/.local/bin/$CMD_NAME"
   mkdir -p "$HOME/.local/bin"
@@ -219,13 +234,15 @@ do_build() {
   build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
   echo "Building Emotiv Logger ${flavor_lc} (${mode}) for ${device_label} (${udid})…"
-  fvm flutter build ios "--${mode}" \
+  if ! fvm flutter build ios "--${mode}" \
     --dart-define-from-file=.env \
-    --dart-define="BUILD_TIME=${build_time}"
+    --dart-define="BUILD_TIME=${build_time}"; then
+    open_xcode_after_build_failure
+  fi
 
   if [[ ! -d "$app" ]]; then
     echo "error: built app not found at $app" >&2
-    exit 1
+    open_xcode_after_build_failure
   fi
 
   echo "Installing ${app}…"

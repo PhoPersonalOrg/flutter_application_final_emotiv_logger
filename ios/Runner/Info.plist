@@ -4,9 +4,6 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<!-- Dropbox OAuth uses db-* URL schemes; do not treat them as Flutter routes. -->
-	<key>FlutterDeepLinkingEnabled</key>
-	<false/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -25,8 +22,26 @@
 	<string>$(FLUTTER_BUILD_NAME)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dropbox</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>db-hte2dlrsjp174mz</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>dbapi-8-emm</string>
+		<string>dbapi-2</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -35,34 +50,16 @@
 	<string>This app needs Bluetooth access to connect to Emotiv EEG devices</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>This app needs Bluetooth access to connect to Emotiv EEG devices</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>This app records an approximate GPS location at the start of each EEG session for later analysis.</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>This app needs local network access to discover SMB servers for session transfer and data streams.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>
-		<!-- Required by vendored liblsl for outlet advertisement (see packages/liblsl/README.md). -->
 		<string>liblsl._tcp</string>
 		<string>liblsl._udp</string>
 	</array>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>dbapi-8-emm</string>
-		<string>dbapi-2</string>
-	</array>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>dropbox</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<!-- Replace YOUR_DROPBOX_APP_KEY with your Dropbox App key. -->
-				<string>db-hte2dlrsjp174mz</string>
-			</array>
-		</dict>
-	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app needs local network access to discover SMB servers for session transfer and data streams.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>This app records an approximate GPS location at the start of each EEG session for later analysis.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -90,6 +87,8 @@
 	<array>
 		<string>bluetooth-central</string>
 		<string>external-accessory</string>
+		<string>processing</string>
+		<string>fetch</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
