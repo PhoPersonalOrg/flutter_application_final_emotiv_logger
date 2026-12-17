@@ -23,8 +23,8 @@ extension NetworkProtocolX on NetworkProtocol {
 class AppSettings {
   const AppSettings({
     this.saveDirectory,
-    this.lslEnabled = false,
-    this.xdfEnabled = false,
+    this.lslEnabled = true,
+    this.xdfEnabled = true,
     this.hostname = defaultHostname,
     this.headbandPosition = HeadbandPosition.top,
     this.useNetworkStream = false,
@@ -39,9 +39,11 @@ class AppSettings {
   });
 
   final String? saveDirectory;
+  /// In-process LSL outlets. On for a fresh install in dev and release.
   final bool lslEnabled;
 
   /// Write LabRecorder-compatible `recording.xdf` into the session folder.
+  /// On for a fresh install in dev and release.
   final bool xdfEnabled;
 
   /// Label advertised as the LSL outlet hostname (when supported).
@@ -67,7 +69,8 @@ class AppSettings {
 
   /// User kill switch for live EEG/CQ plots (hub UI drain + painters).
   ///
-  /// Acquisition and CSV/XDF/LSL continue when this is false. Also gated by
+  /// On for a fresh install in dev and release. Acquisition and CSV/XDF/LSL
+  /// continue when this is false. Also gated by
   /// `AcquisitionFeatureFlags.livePlots` (see `lib/plot/plot_isolation.dart`).
   final bool livePlotsEnabled;
 
@@ -171,6 +174,13 @@ class AppSettingsRepository {
   static const _dropboxRemoteRootKey = '${_prefix}dropboxRemoteRoot';
   static const _livePlotsEnabledKey = '${_prefix}livePlotsEnabled';
 
+  /// Set once LSL, XDF, and live plots have been defaulted on.
+  ///
+  /// Installs that saved the old off default (dev and release have separate
+  /// preference stores on iOS) flip these three on the next launch. Later
+  /// saves keep whatever the user chose.
+  static const _captureDefaultsOnKey = '${_prefix}captureDefaultsOn';
+
   /// Resolves live-sync flag: new key, else migrate legacy auto-upload, else off.
   static bool resolveDropboxLiveSync(SharedPreferences prefs) {
     if (prefs.containsKey(_dropboxLiveSyncKey)) {
@@ -197,10 +207,22 @@ class AppSettingsRepository {
     final usePlatformDefault = hostnameRaw == null ||
         hostnameRaw.isEmpty ||
         AppSettings.isLegacyPlatformHostname(hostnameRaw);
+    var lslEnabled = prefs.getBool(_lslEnabledKey) ?? true;
+    var xdfEnabled = prefs.getBool(_xdfEnabledKey) ?? true;
+    var livePlotsEnabled = prefs.getBool(_livePlotsEnabledKey) ?? true;
+    if (prefs.getBool(_captureDefaultsOnKey) != true) {
+      lslEnabled = true;
+      xdfEnabled = true;
+      livePlotsEnabled = true;
+      await prefs.setBool(_lslEnabledKey, true);
+      await prefs.setBool(_xdfEnabledKey, true);
+      await prefs.setBool(_livePlotsEnabledKey, true);
+      await prefs.setBool(_captureDefaultsOnKey, true);
+    }
     return AppSettings(
       saveDirectory: saveDirectory,
-      lslEnabled: prefs.getBool(_lslEnabledKey) ?? false,
-      xdfEnabled: prefs.getBool(_xdfEnabledKey) ?? false,
+      lslEnabled: lslEnabled,
+      xdfEnabled: xdfEnabled,
       hostname: usePlatformDefault
           ? AppSettings.platformDefaultHostname
           : hostnameRaw,
@@ -218,7 +240,7 @@ class AppSettingsRepository {
       dropboxLiveSync: resolveDropboxLiveSync(prefs),
       dropboxRemoteRoot: prefs.getString(_dropboxRemoteRootKey) ??
           AppSettings.defaultDropboxRemoteRoot,
-      livePlotsEnabled: prefs.getBool(_livePlotsEnabledKey) ?? true,
+      livePlotsEnabled: livePlotsEnabled,
     );
   }
 
@@ -276,5 +298,6 @@ class AppSettingsRepository {
           : settings.dropboxRemoteRoot.trim(),
     );
     await prefs.setBool(_livePlotsEnabledKey, settings.livePlotsEnabled);
+    await prefs.setBool(_captureDefaultsOnKey, true);
   }
 }

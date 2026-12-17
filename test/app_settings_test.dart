@@ -19,6 +19,9 @@ void main() {
     expect(s.hostname, AppSettings.defaultHostname);
     expect(s.headbandPosition, HeadbandPosition.top);
     expect(s.dropboxLiveSync, isFalse);
+    expect(s.lslEnabled, isTrue);
+    expect(s.xdfEnabled, isTrue);
+    expect(s.livePlotsEnabled, isTrue);
 
     final next = s.copyWith(
       lslEnabled: false,
@@ -50,6 +53,45 @@ void main() {
     final loaded = await repo.load();
     expect(loaded.headbandPosition, HeadbandPosition.back);
     expect(loaded.hostname, 'LabPhone');
+    expect(loaded.xdfEnabled, isFalse);
+    expect(loaded.livePlotsEnabled, isFalse);
+  });
+
+  test('fresh prefs enable LSL, XDF, and live plots', () async {
+    SharedPreferences.setMockInitialValues({});
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.lslEnabled, isTrue);
+    expect(loaded.xdfEnabled, isTrue);
+    expect(loaded.livePlotsEnabled, isTrue);
+  });
+
+  test('first launch after the defaults change turns LSL, XDF, and plots on',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.lslEnabled': false,
+      'acq.v1.xdfEnabled': false,
+      'acq.v1.livePlotsEnabled': false,
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.lslEnabled, isTrue);
+    expect(loaded.xdfEnabled, isTrue);
+    expect(loaded.livePlotsEnabled, isTrue);
+
+    final again = await AppSettingsRepository().load();
+    expect(again.lslEnabled, isTrue);
+    expect(again.xdfEnabled, isTrue);
+    expect(again.livePlotsEnabled, isTrue);
+  });
+
+  test('saved off switches stay off after the defaults upgrade', () async {
+    SharedPreferences.setMockInitialValues({
+      'acq.v1.captureDefaultsOn': true,
+      'acq.v1.lslEnabled': false,
+      'acq.v1.xdfEnabled': false,
+      'acq.v1.livePlotsEnabled': false,
+    });
+    final loaded = await AppSettingsRepository().load();
+    expect(loaded.lslEnabled, isFalse);
     expect(loaded.xdfEnabled, isFalse);
     expect(loaded.livePlotsEnabled, isFalse);
   });
