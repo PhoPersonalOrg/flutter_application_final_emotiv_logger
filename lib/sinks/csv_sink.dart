@@ -41,10 +41,16 @@ class CsvSink {
   IOSink? _raw;
   Timer? _flushTimer;
   StreamSubscription? _sub;
+
   /// Bumped on each [startSession]/[stop] so a late GPS fill cannot patch an
   /// old or closed session directory.
   int _sessionEpoch = 0;
   bool _closed = true;
+
+  /// Set after the pre-close snapshot so an in-flight flush cannot pull
+  /// samples that belong to the next session.
+  bool _cutSealed = false;
+
   /// True while [IOSink.flush] futures are outstanding. Dart forbids
   /// [IOSink.writeln]/[IOSink.add] until those complete.
   bool _flushing = false;
@@ -65,8 +71,10 @@ class CsvSink {
   }) async {
     await stop();
     _closed = false;
+    _cutSealed = false;
 
-    final cfg = headsetConfig ??
+    final cfg =
+        headsetConfig ??
         HeadsetConfig(
           headsetFirmware: identity.sessionKey.firmwareVersion,
           mode: identity.sessionKey.keyMode,
@@ -175,9 +183,9 @@ class CsvSink {
       'motionChannels': MotionSample.channelNames,
       'cqChannels': EegSample.qualityChannelNames,
     };
-    await File('${sessionDir.path}/session.json').writeAsString(
-      const JsonEncoder.withIndent('  ').convert(meta),
-    );
+    await File(
+      '${sessionDir.path}/session.json',
+    ).writeAsString(const JsonEncoder.withIndent('  ').convert(meta));
 
     _sessionEpoch++;
     final epoch = _sessionEpoch;
@@ -204,6 +212,8 @@ class CsvSink {
       if (!_closed) unawaited(flush());
     });
     _sub = hub.csvAvailable.listen((_) => _onCsvAvailable());
+    // Samples queued while the previous writers were closed belong here.
+    _drainUntilEmpty();
     // GPS capture is feature-flagged off (was hanging iOS prepare / permissions).
     if (AcquisitionFeatureFlags.gps) {
       unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
@@ -250,11 +260,21 @@ class CsvSink {
     _drain();
   }
 
-  void _drain() {
+  /// Pulls every CSV/raw sample already queued. Synchronous, so nothing new
+  /// can arrive until the caller awaits.
+  void _drainUntilEmpty() {
+    while (_drain()) {}
+  }
+
+  /// Writes one batch from each CSV queue. Returns whether any sample was taken.
+  bool _drain() {
     // Allow a final drain after [_closed] during [stop]; skip only once sinks
-    // are torn down.
-    if (_eeg == null) return;
-    for (final s in hub.takeCsvEeg()) {
+    // are torn down or the cut snapshot has been sealed.
+    if (_cutSealed || _eeg == null) return false;
+    final eeg = hub.takeCsvEeg();
+    final motion = hub.takeCsvMotion();
+    final raw = hub.takeCsvRaw();
+    for (final s in eeg) {
       final wallMs = s.wallClock.millisecondsSinceEpoch;
       _eeg?.writeln(
         '$wallMs,${s.receiveMonoUs},${s.counter},${s.markerHw},${s.values.join(',')}',
@@ -263,17 +283,18 @@ class CsvSink {
         '$wallMs,${s.receiveMonoUs},${s.counter},${s.overallCq},${s.batteryPercent ?? ''},${s.contactQualityGrades.join(',')}',
       );
     }
-    for (final s in hub.takeCsvMotion()) {
+    for (final s in motion) {
       _motion?.writeln(
         '${s.wallClock.millisecondsSinceEpoch},${s.receiveMonoUs},${s.counterMems},${s.values.join(',')}',
       );
     }
-    for (final p in hub.takeCsvRaw()) {
+    for (final p in raw) {
       final uuid = p.characteristicUuid ?? '';
       _raw?.writeln(
         '${p.wallClock.millisecondsSinceEpoch},${p.receiveMonoUs},${p.kind.name},$uuid,${p.bytes.join(' ')}',
       );
     }
+    return eeg.isNotEmpty || motion.isNotEmpty || raw.isNotEmpty;
   }
 
   Future<void> flush() async {
@@ -300,7 +321,7 @@ class CsvSink {
         await _motion?.flush();
         await _cq?.flush();
         await _raw?.flush();
-      } while (_pendingDrain && _eeg != null);
+      } while (_pendingDrain && !_cutSealed && _eeg != null);
     } finally {
       _flushing = false;
     }
@@ -312,10 +333,23 @@ class CsvSink {
     _sessionEpoch++;
     _flushTimer?.cancel();
     _flushTimer = null;
+    // Snapshot everything already queued, then refuse further drains so
+    // samples that arrive during close stay in the hub for the next session.
+    _drainUntilEmpty();
+    _cutSealed = true;
     await _sub?.cancel();
     _sub = null;
+    final inFlight = _flushOp;
+    if (inFlight != null) {
+      try {
+        await inFlight;
+      } catch (_) {}
+    }
     try {
-      await flush();
+      await _eeg?.flush();
+      await _motion?.flush();
+      await _cq?.flush();
+      await _raw?.flush();
     } catch (_) {}
     try {
       await _eeg?.close();
@@ -333,6 +367,7 @@ class CsvSink {
     _motion = null;
     _cq = null;
     _raw = null;
+    _cutSealed = false;
     await _markSessionComplete();
     _sessionDir = null;
   }

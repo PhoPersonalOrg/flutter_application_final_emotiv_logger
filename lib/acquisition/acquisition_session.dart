@@ -100,6 +100,10 @@ class AcquisitionSession {
   bool _acceptPackets = false;
   bool _userStopRequested = false;
 
+  /// In-flight [splitRecording], so a second tap and Stop wait instead of
+  /// opening another folder on top of teardown.
+  Future<void>? _splitInFlight;
+
   /// True while [_prepareAndStreamBody] is on the stack, including file open.
   /// Silence recovery waits this out so a reconnect cannot race prepare.
   bool _prepareInProgress = false;
@@ -339,6 +343,7 @@ class AcquisitionSession {
   Future<void> disconnect() async {
     _userStopRequested = true;
     final epoch = _bumpEpoch();
+    await _awaitInFlightSplit();
     await _cancelReconnect();
     await _orderedTeardown(disconnectBle: true);
     _mutateHealth((h) => h.copyWith(clearHardwareTelemetry: true));
@@ -348,8 +353,30 @@ class AcquisitionSession {
   }
 
   /// Close the current CSV/XDF session folder and open a new one without
-  /// dropping BLE, LSL, or the network sink.
-  Future<void> splitRecording() async {
+  /// dropping BLE, decode, LSL, or the network sink.
+  ///
+  /// A second call while a split is in flight returns that same operation.
+  /// Samples that arrive during the close stay in the hub and are written
+  /// into the new folder. [LiveSessionSync.start] detaches the previous
+  /// upload; this does not also call [LiveSessionSync.stop] in that case.
+  Future<void> splitRecording() {
+    final existing = _splitInFlight;
+    if (existing != null) return existing;
+    if (!BleFsmPolicy.canSplit(_state)) return Future<void>.value();
+    late final Future<void> tracked;
+    tracked = _splitRecordingBody().whenComplete(() {
+      if (identical(_splitInFlight, tracked)) _splitInFlight = null;
+    });
+    _splitInFlight = tracked;
+    return tracked;
+  }
+
+  Future<void> _awaitInFlightSplit() async {
+    final split = _splitInFlight;
+    if (split != null) await split;
+  }
+
+  Future<void> _splitRecordingBody() async {
     if (!BleFsmPolicy.canSplit(_state)) return;
     final streaming = _state as AcquisitionStreaming;
     final identity = _identity;
@@ -357,96 +384,105 @@ class AcquisitionSession {
     if (identity == null || device == null) return;
 
     final epoch = _opEpoch;
-    _acceptPackets = false;
+    _emit(streaming.copyWith(splitting: true));
     try {
-      await _csv.flush();
-      await _xdf.flush();
-    } catch (_) {}
-    try {
-      await _csv.stop();
-    } catch (_) {}
-    try {
-      await _xdf.stop();
-    } catch (_) {}
-    unawaited(_liveSync.stop(timeout: const Duration(seconds: 60)));
-    if (!_isEpochCurrent(epoch)) return;
-
-    var sessionPath = '';
-    try {
-      final csvStart = await _csv.startSession(
-        saveDirectory: _settings.saveDirectory,
-        identity: identity,
-        headsetConfig: _headsetConfig,
-        eegResolutionBits: _headsetConfig.eegResolutionBits,
-        headbandPosition: _settings.headbandPosition,
-        negotiatedMtu: _negotiatedMtu,
-      );
-      sessionPath = csvStart.sessionPath;
-      _mutateHealth(
-        (h) => h.copyWith(
-          csvSessionPath: csvStart.sessionPath,
-          csvMessage: csvStart.message,
-          csvUsingFallback: csvStart.usedFallback,
-        ),
-      );
-    } catch (e) {
-      _mutateHealth(
-        (h) => h.copyWith(
-          csvMessage: 'CSV split failed: $e (acquisition continues)',
-          csvUsingFallback: true,
-        ),
-      );
-    }
-    if (!_isEpochCurrent(epoch)) return;
-
-    if (AcquisitionFeatureFlags.xdf && _settings.xdfEnabled) {
+      // Start both seals before awaiting so each sink snapshots its queue
+      // before the other's async close lets more samples arrive.
+      final csvDone = _csv.stop();
+      final xdfDone = _xdf.stop();
       try {
-        await _xdf.startSession(
-          enabled: true,
-          sessionDir: sessionPath.isEmpty ? null : sessionPath,
-          keyBytes: _identity!.keyBytes,
-          btKeyHex: _identity!.btKeyHex,
+        await csvDone;
+      } catch (_) {}
+      if (!_isEpochCurrent(epoch)) return;
+      try {
+        await xdfDone;
+      } catch (_) {}
+      if (!_isEpochCurrent(epoch)) return;
+
+      var sessionPath = '';
+      try {
+        final csvStart = await _csv.startSession(
+          saveDirectory: _settings.saveDirectory,
+          identity: identity,
           headsetConfig: _headsetConfig,
-          isV4: _identity!.sessionKey.isV4,
+          eegResolutionBits: _headsetConfig.eegResolutionBits,
           headbandPosition: _settings.headbandPosition,
-          hostname: _settings.hostname,
-          eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-          motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+          negotiatedMtu: _negotiatedMtu,
+        );
+        sessionPath = csvStart.sessionPath;
+        _mutateHealth(
+          (h) => h.copyWith(
+            csvSessionPath: csvStart.sessionPath,
+            csvMessage: csvStart.message,
+            csvUsingFallback: csvStart.usedFallback,
+          ),
         );
       } catch (e) {
         _mutateHealth(
           (h) => h.copyWith(
-            xdfMessage: 'XDF split failed: $e (acquisition continues)',
-            clearXdfPath: true,
+            csvMessage: 'CSV split failed: $e (acquisition continues)',
+            csvUsingFallback: true,
           ),
         );
       }
-    }
-    if (!_isEpochCurrent(epoch)) return;
+      if (!_isEpochCurrent(epoch)) return;
 
-    if (AcquisitionFeatureFlags.liveSync && sessionPath.isNotEmpty) {
-      unawaited(
-        _liveSync.start(
-          sessionPath: sessionPath,
-          settings: _settings,
-          flushCsv: () async {
-            await _csv.flush();
-            await _xdf.flush();
-          },
+      if (AcquisitionFeatureFlags.xdf && _settings.xdfEnabled) {
+        try {
+          await _xdf.startSession(
+            enabled: true,
+            sessionDir: sessionPath.isEmpty ? null : sessionPath,
+            keyBytes: identity.keyBytes,
+            btKeyHex: identity.btKeyHex,
+            headsetConfig: _headsetConfig,
+            isV4: identity.sessionKey.isV4,
+            headbandPosition: _settings.headbandPosition,
+            hostname: _settings.hostname,
+            eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+            motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+          );
+        } catch (e) {
+          _mutateHealth(
+            (h) => h.copyWith(
+              xdfMessage: 'XDF split failed: $e (acquisition continues)',
+              clearXdfPath: true,
+            ),
+          );
+        }
+      }
+      if (!_isEpochCurrent(epoch)) return;
+
+      if (AcquisitionFeatureFlags.liveSync && sessionPath.isNotEmpty) {
+        unawaited(
+          _liveSync.start(
+            sessionPath: sessionPath,
+            settings: _settings,
+            flushCsv: () async {
+              await _csv.flush();
+              await _xdf.flush();
+            },
+          ),
+        );
+      } else {
+        // No new run to detach the previous upload, so finalize it directly.
+        unawaited(_liveSync.stop(timeout: const Duration(seconds: 60)));
+      }
+
+      _emit(
+        AcquisitionStreaming(
+          deviceName: streaming.deviceName,
+          sessionDir: sessionPath.isEmpty
+              ? (_health.csvSessionPath ?? streaming.sessionDir)
+              : sessionPath,
+          health: _health,
         ),
       );
+    } finally {
+      final current = _state;
+      if (current is AcquisitionStreaming && current.splitting) {
+        _emit(current.copyWith(splitting: false));
+      }
     }
-
-    _acceptPackets = true;
-    _emit(
-      AcquisitionStreaming(
-        deviceName: streaming.deviceName,
-        sessionDir: sessionPath.isEmpty
-            ? (_health.csvSessionPath ?? streaming.sessionDir)
-            : sessionPath,
-        health: _health,
-      ),
-    );
   }
 
   Future<void> flush() async {
@@ -463,6 +499,7 @@ class AcquisitionSession {
   Future<void> dispose() async {
     _userStopRequested = true;
     final epoch = _bumpEpoch();
+    await _awaitInFlightSplit();
     await _cancelReconnect();
     await _stopScanRadio();
     await _orderedTeardown(disconnectBle: true);
@@ -1779,13 +1816,7 @@ class AcquisitionSession {
     );
     final s = _state;
     if (s is AcquisitionStreaming) {
-      _emit(
-        AcquisitionStreaming(
-          deviceName: s.deviceName,
-          sessionDir: s.sessionDir,
-          health: _health,
-        ),
-      );
+      _emit(s.copyWith(health: _health));
     } else if (s is AcquisitionIdle) {
       _emit(AcquisitionIdle(health: _health));
     } else if (s is AcquisitionStopping) {

@@ -20,8 +20,7 @@ bool get isDesktopTrayPlatform =>
     !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
 
 /// Windows + Linux use `tray_manager`; macOS keeps the native MethodChannel.
-bool get usesPackageTray =>
-    !kIsWeb && (Platform.isWindows || Platform.isLinux);
+bool get usesPackageTray => !kIsWeb && (Platform.isWindows || Platform.isLinux);
 
 enum _CloseAction { quit, minimizeToTray }
 
@@ -231,9 +230,7 @@ class DesktopTrayController with WindowListener, TrayListener {
         } catch (_) {}
       }
       // ignore: deprecated_member_use -- required on Windows for TrackPopupMenu
-      await trayManager.popUpContextMenu(
-        bringAppToFront: Platform.isWindows,
-      );
+      await trayManager.popUpContextMenu(bringAppToFront: Platform.isWindows);
     } catch (e) {
       debugPrint('DesktopTray popUpContextMenu failed: $e');
     } finally {
@@ -378,9 +375,7 @@ class DesktopTrayController with WindowListener, TrayListener {
     if (Platform.isMacOS) {
       return _invokeMac(
         'setStatus',
-        status.toMacArgs(
-          iconKey: _currentVisual.macIconKey(flashOn: _flashOn),
-        ),
+        status.toMacArgs(iconKey: _currentVisual.macIconKey(flashOn: _flashOn)),
       );
     }
     if (usesPackageTray && _initialized) {
@@ -598,18 +593,18 @@ class _TrayStatus {
   });
 
   const _TrayStatus.empty()
-      : label = 'Idle',
-        deviceName = '',
-        battery = null,
-        eegHz = 0,
-        eegPackets = 0,
-        sessionFolder = '',
-        canScan = false,
-        scanning = false,
-        streaming = false,
-        canSplit = false,
-        canReconnect = false,
-        preferredName = '';
+    : label = 'Idle',
+      deviceName = '',
+      battery = null,
+      eegHz = 0,
+      eegPackets = 0,
+      sessionFolder = '',
+      canScan = false,
+      scanning = false,
+      streaming = false,
+      canSplit = false,
+      canReconnect = false,
+      preferredName = '';
 
   factory _TrayStatus.fromAcquisition(
     AcquisitionState state,
@@ -617,7 +612,8 @@ class _TrayStatus {
   ) {
     final health = state.health;
     final scanning = state is AcquisitionScanning && state.active;
-    final streaming = state is AcquisitionStreaming ||
+    final streaming =
+        state is AcquisitionStreaming ||
         state is AcquisitionPreparing ||
         state is AcquisitionConnecting ||
         state is AcquisitionReconnecting;
@@ -642,7 +638,10 @@ class _TrayStatus {
       canScan: canScan,
       scanning: scanning,
       streaming: streaming,
-      canSplit: BleFsmPolicy.canSplit(state),
+      canSplit:
+          BleFsmPolicy.canSplit(state) &&
+          state is AcquisitionStreaming &&
+          !state.splitting,
       canReconnect: canScan && preferred.isNotEmpty,
       preferredName: preferred,
     );
@@ -670,16 +669,16 @@ class _TrayStatus {
 
   /// Fields that change the tray context menu (exclude high-frequency Hz).
   String get menuFingerprint => [
-        label,
-        deviceName,
-        canScan,
-        scanning,
-        streaming,
-        canSplit,
-        canReconnect,
-        preferredName,
-        sessionFolder,
-      ].join('|');
+    label,
+    deviceName,
+    canScan,
+    scanning,
+    streaming,
+    canSplit,
+    canReconnect,
+    preferredName,
+    sessionFolder,
+  ].join('|');
 
   String get tooltip {
     final bits = <String>['Emotiv Acquisition', label];
@@ -691,18 +690,18 @@ class _TrayStatus {
   }
 
   Map<String, Object?> toMacArgs({String? iconKey}) => {
-        'label': label,
-        'deviceName': deviceName,
-        'battery': battery,
-        'eegHz': eegHz,
-        'eegPackets': eegPackets,
-        'sessionFolder': sessionFolder,
-        'canScan': canScan,
-        'scanning': scanning,
-        'streaming': streaming,
-        'canSplit': canSplit,
-        'canReconnect': canReconnect,
-        'preferredName': preferredName,
-        'iconKey': ?iconKey,
-      };
+    'label': label,
+    'deviceName': deviceName,
+    'battery': battery,
+    'eegHz': eegHz,
+    'eegPackets': eegPackets,
+    'sessionFolder': sessionFolder,
+    'canScan': canScan,
+    'scanning': scanning,
+    'streaming': streaming,
+    'canSplit': canSplit,
+    'canReconnect': canReconnect,
+    'preferredName': preferredName,
+    'iconKey': ?iconKey,
+  };
 }

@@ -12,12 +12,11 @@ sealed class AcquisitionState {
   /// Idle / Failed / Scanning / etc. keep [AcquisitionHealth.csvSessionPath] as
   /// the last path for Record-tab display, but must not block Sessions upload.
   String? get activeCsvSessionPath => switch (this) {
-        AcquisitionPreparing() ||
-        AcquisitionStreaming() ||
-        AcquisitionStopping() =>
-          health.csvSessionPath,
-        _ => null,
-      };
+    AcquisitionPreparing() ||
+    AcquisitionStreaming() ||
+    AcquisitionStopping() => health.csvSessionPath,
+    _ => null,
+  };
 }
 
 class AcquisitionIdle extends AcquisitionState {
@@ -69,8 +68,9 @@ class AcquisitionScanning extends AcquisitionState {
       devices: devices ?? this.devices,
       active: active ?? this.active,
       preferredId: preferredId ?? this.preferredId,
-      errorMessage:
-          clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      errorMessage: clearErrorMessage
+          ? null
+          : (errorMessage ?? this.errorMessage),
       health: health ?? this.health,
     );
   }
@@ -113,10 +113,14 @@ class AcquisitionStreaming extends AcquisitionState {
     required this.deviceName,
     required this.sessionDir,
     required this.health,
+    this.splitting = false,
   });
 
   final String deviceName;
   final String sessionDir;
+
+  /// True while CSV/XDF are rotating into a new session folder.
+  final bool splitting;
 
   @override
   final AcquisitionHealth health;
@@ -124,11 +128,16 @@ class AcquisitionStreaming extends AcquisitionState {
   @override
   String get label => 'Streaming';
 
-  AcquisitionStreaming copyWith({AcquisitionHealth? health}) {
+  AcquisitionStreaming copyWith({
+    AcquisitionHealth? health,
+    String? sessionDir,
+    bool? splitting,
+  }) {
     return AcquisitionStreaming(
       deviceName: deviceName,
-      sessionDir: sessionDir,
+      sessionDir: sessionDir ?? this.sessionDir,
       health: health ?? this.health,
+      splitting: splitting ?? this.splitting,
     );
   }
 }

@@ -49,9 +49,8 @@ class _HomePageState extends ConsumerState<HomePage>
 
   Future<void> _ensurePermissions() async {
     // Desktop: OS/plugin handles BT; skip Android-style permission_handler batch.
-    final isDesktop = Platform.isMacOS ||
-        Platform.isWindows ||
-        Platform.isLinux;
+    final isDesktop =
+        Platform.isMacOS || Platform.isWindows || Platform.isLinux;
     if (!isDesktop) {
       final permissions = <Permission>[
         Permission.bluetooth,
@@ -148,7 +147,8 @@ class _Body extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final health = state.health;
     final plotUi = ref.watch(liveEegPlotProvider);
-    final sessionActive = state is AcquisitionStreaming ||
+    final sessionActive =
+        state is AcquisitionStreaming ||
         state is AcquisitionPreparing ||
         state is AcquisitionConnecting ||
         state is AcquisitionReconnecting;
@@ -225,8 +225,9 @@ class _StateChip extends StatelessWidget {
       AcquisitionStreaming() => Colors.green.shade700,
       AcquisitionReconnecting() => Colors.orange.shade800,
       AcquisitionFailed() => Colors.red.shade700,
-      AcquisitionScanning() || AcquisitionConnecting() || AcquisitionPreparing() =>
-        Colors.blue.shade700,
+      AcquisitionScanning() ||
+      AcquisitionConnecting() ||
+      AcquisitionPreparing() => Colors.blue.shade700,
       _ => Colors.grey.shade700,
     };
   }
@@ -235,7 +236,10 @@ class _StateChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Chip(
       avatar: Icon(Icons.circle, size: 12, color: _color(context)),
-      label: Text(state.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+      label: Text(
+        state.label,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
     );
   }
 }
@@ -283,8 +287,7 @@ class _HealthCard extends StatelessWidget {
       LslSubsystemStatus.idle => 'Idle',
     };
     final xdfLabel = _xdfStatusLabel(health);
-    final xdfPathName =
-        health.xdfPath?.split(Platform.pathSeparator).last;
+    final xdfPathName = health.xdfPath?.split(Platform.pathSeparator).last;
 
     return Card(
       child: Padding(
@@ -317,10 +320,7 @@ class _HealthCard extends StatelessWidget {
                 _metric('Decode fail', '${health.decodeFailures}'),
                 _metric('Gaps', '${health.gapCount}'),
                 _metric('CSV drop', '${health.csvDropped}'),
-                _metric(
-                  'CSV',
-                  health.csvUsingFallback ? 'Fallback' : 'OK',
-                ),
+                _metric('CSV', health.csvUsingFallback ? 'Fallback' : 'OK'),
                 _metric('XDF drop', '${health.xdfDropped}'),
                 _metric('XDF', xdfLabel),
                 _metric('LSL drop', '${health.lslDropped}'),
@@ -338,9 +338,9 @@ class _HealthCard extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 health.decodeMessage!,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.orange.shade900,
-                    ),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: Colors.orange.shade900),
               ),
             ],
             if (health.csvMessage != null) ...[
@@ -348,10 +348,10 @@ class _HealthCard extends StatelessWidget {
               Text(
                 health.csvMessage!,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: health.csvUsingFallback
-                          ? Colors.orange.shade900
-                          : null,
-                    ),
+                  color: health.csvUsingFallback
+                      ? Colors.orange.shade900
+                      : null,
+                ),
               ),
             ],
             if (health.csvSessionPath != null) ...[
@@ -366,19 +366,17 @@ class _HealthCard extends StatelessWidget {
               Text(
                 health.xdfMessage!,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: (health.xdfMessage!.contains('unavailable') ||
-                              health.xdfMessage!.contains('skipped'))
-                          ? Colors.orange.shade900
-                          : null,
-                    ),
+                  color:
+                      (health.xdfMessage!.contains('unavailable') ||
+                          health.xdfMessage!.contains('skipped'))
+                      ? Colors.orange.shade900
+                      : null,
+                ),
               ),
             ],
             if (xdfPathName != null) ...[
               const SizedBox(height: 4),
-              Text(
-                xdfPathName,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              Text(xdfPathName, style: Theme.of(context).textTheme.bodySmall),
             ],
             if (health.lslMessage != null) ...[
               const SizedBox(height: 4),
@@ -417,7 +415,10 @@ class _HealthCard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: Colors.black54)),
+        Text(
+          label,
+          style: const TextStyle(fontSize: 11, color: Colors.black54),
+        ),
         Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
       ],
     );
@@ -444,12 +445,14 @@ class _Controls extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.read(acquisitionSessionProvider);
     final settings = ref.watch(settingsProvider);
-    final canScan = state is AcquisitionIdle ||
+    final canScan =
+        state is AcquisitionIdle ||
         state is AcquisitionFailed ||
         state is AcquisitionScanning;
     final scanning = state is AcquisitionScanning;
     final scanActive = scanning && (state as AcquisitionScanning).active;
-    final streaming = state is AcquisitionStreaming ||
+    final streaming =
+        state is AcquisitionStreaming ||
         state is AcquisitionPreparing ||
         state is AcquisitionConnecting ||
         state is AcquisitionReconnecting;
@@ -465,9 +468,7 @@ class _Controls extends ConsumerWidget {
             onPressed: canScan
                 ? () => scanActive ? session.stopScan() : session.startScan()
                 : null,
-            icon: Icon(
-              scanActive ? Icons.stop : Icons.bluetooth_searching,
-            ),
+            icon: Icon(scanActive ? Icons.stop : Icons.bluetooth_searching),
             label: Text(scanActive ? 'Stop scan' : 'Scan'),
           ),
         if (!streaming &&
@@ -485,9 +486,11 @@ class _Controls extends ConsumerWidget {
             icon: const Icon(Icons.link_off),
             label: const Text('Stop'),
           ),
-        if (state is AcquisitionStreaming)
+        if (state case final AcquisitionStreaming streamingState)
           FilledButton.tonalIcon(
-            onPressed: () => session.splitRecording(),
+            onPressed: streamingState.splitting
+                ? null
+                : () => session.splitRecording(),
             icon: const Icon(Icons.call_split),
             label: const Text('Split'),
           ),
@@ -534,9 +537,9 @@ class _SignalPreviewCard extends StatelessWidget {
                   Text(
                     plotUi.windowStartOffsetLabel,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: Colors.grey.shade600,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
+                      color: Colors.grey.shade600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                   const SizedBox(width: 2),
                   TextButton.icon(
@@ -620,9 +623,9 @@ class _SignalPreviewCard extends StatelessWidget {
                 plotUi.showLiveButton
                     ? 'Drag EEG horizontally to scrub · Live re-syncs to newest'
                     : 'Per-electrode Contact Quality (14 sensors · 2 Hz refresh)',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Colors.grey.shade600,
-                    ),
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: Colors.grey.shade600),
               ),
             ],
           ],
@@ -662,9 +665,9 @@ class _CqReadoutChip extends StatelessWidget {
       child: Text(
         text,
         style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: fg,
-              fontWeight: FontWeight.w700,
-            ),
+          color: fg,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }

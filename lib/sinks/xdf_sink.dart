@@ -20,10 +20,7 @@ const Duration xdfBoundaryInterval = Duration(seconds: 10);
 /// three streams LabRecorder would capture from emotiv-lsl outlets:
 /// `Epoc X` (EEG), `Epoc X eQuality` (Raw), `Epoc X Motion` (SIGNAL).
 class XdfSink {
-  XdfSink({
-    required this.hub,
-    required this.onHealth,
-  });
+  XdfSink({required this.hub, required this.onHealth});
 
   final SampleHub hub;
   final void Function(AcquisitionHealth Function(AcquisitionHealth)) onHealth;
@@ -132,7 +129,10 @@ class XdfSink {
         createdAt: sync.lslLocalOffsetSeconds,
       );
 
-      writer.writeStreamHeader(_eegId!, EmotivLslOutletXml.buildEegInfoXml(ctx));
+      writer.writeStreamHeader(
+        _eegId!,
+        EmotivLslOutletXml.buildEegInfoXml(ctx),
+      );
       writer.writeStreamHeader(
         _qualityId!,
         EmotivLslOutletXml.buildQualityInfoXml(ctx),
@@ -152,9 +152,13 @@ class XdfSink {
 
       _active = true;
       _sub = hub.xdfAvailable.listen((_) => _drain());
+      // Samples queued while the previous writer was closed belong here.
+      _drainUntilEmpty();
       _offsetTimer = Timer.periodic(xdfOffsetInterval, (_) => _writeOffsets());
-      _boundaryTimer =
-          Timer.periodic(xdfBoundaryInterval, (_) => _writeBoundary());
+      _boundaryTimer = Timer.periodic(
+        xdfBoundaryInterval,
+        (_) => _writeBoundary(),
+      );
 
       onHealth(
         (h) => h.copyWith(
@@ -174,8 +178,18 @@ class XdfSink {
     }
   }
 
-  void _drain() {
-    if (!_active || _writer == null) return;
+  /// Pulls every XDF sample already queued. Synchronous, so nothing new can
+  /// arrive until the caller awaits.
+  void _drainUntilEmpty() {
+    while (_drain()) {}
+  }
+
+  /// Writes one batch from each XDF queue. Returns whether any sample was taken.
+  ///
+  /// [flush] stays a single call. [stop] and a new [startSession] loop until
+  /// the queues are empty while the writer is still active.
+  bool _drain() {
+    if (!_active || _writer == null) return false;
     final writer = _writer!;
 
     final eegBatch = hub.takeXdfEeg();
@@ -250,6 +264,7 @@ class XdfSink {
     } else if (_motionId == null) {
       hub.takeXdfMotion();
     }
+    return eegBatch.isNotEmpty || motionBatch.isNotEmpty;
   }
 
   void _noteStats({
@@ -294,6 +309,11 @@ class XdfSink {
 
   Future<void> stop() async {
     if (!_active && _writer == null) return;
+    // Drain while the writer is still active. Deactivate before the first
+    // await so samples that arrive during close stay queued for the next file.
+    try {
+      _drainUntilEmpty();
+    } catch (_) {}
     _active = false;
     _offsetTimer?.cancel();
     _offsetTimer = null;
@@ -301,10 +321,6 @@ class XdfSink {
     _boundaryTimer = null;
     await _sub?.cancel();
     _sub = null;
-
-    try {
-      _drain();
-    } catch (_) {}
 
     final writer = _writer;
     if (writer != null) {
