@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -72,7 +73,7 @@ class _HomePageState extends ConsumerState<HomePage>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Emotiv Acquisition'),
+        title: const _HomeTitle(),
         actions: [
           IconButton(
             icon: const Icon(Icons.settings),
@@ -110,6 +111,30 @@ class _HomePageState extends ConsumerState<HomePage>
           ),
         ],
       ),
+    );
+  }
+}
+
+class _HomeTitle extends StatelessWidget {
+  const _HomeTitle();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text('Emotiv Acquisition'),
+        if (!kReleaseMode) ...[
+          const SizedBox(width: 8),
+          Text(
+            '(dev)',
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: Colors.red,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
