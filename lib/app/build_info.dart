@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 /// Compile-time build timestamp from `--dart-define=BUILD_TIME=…` (ISO-8601 UTC).
@@ -9,6 +10,7 @@ class BuildInfo {
     required this.version,
     required this.buildNumber,
     this.builtAt = '',
+    this.channel = kReleaseMode ? 'release' : 'dev',
   });
 
   final String version;
@@ -17,14 +19,21 @@ class BuildInfo {
   /// Raw `BUILD_TIME` define, or empty when not injected at compile time.
   final String builtAt;
 
-  /// One-line caption, e.g. `1.0.1+42 · 2026-11-19 19:03 UTC`.
+  /// `dev` for Debug/Profile (the DEV install), `release` for Release.
+  final String channel;
+
+  /// One-line caption, e.g. `dev 1.0.1+42 · 2026-11-19 19:03 UTC`.
   String get label {
     final ver = version.trim().isEmpty ? 'unknown' : version.trim();
     final build = buildNumber.trim();
     final versionPart = build.isEmpty ? ver : '$ver+$build';
+    final channelPart = channel.trim().isEmpty
+        ? (kReleaseMode ? 'release' : 'dev')
+        : channel.trim();
+    final head = '$channelPart $versionPart';
     final time = formatBuiltAt(builtAt);
-    if (time.isEmpty) return versionPart;
-    return '$versionPart · $time';
+    if (time.isEmpty) return head;
+    return '$head · $time';
   }
 
   /// Formats ISO-8601 UTC (e.g. `2026-11-19T19:03:00Z`) as `2026-11-19 19:03 UTC`.
