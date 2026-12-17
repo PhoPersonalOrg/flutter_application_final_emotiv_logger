@@ -75,7 +75,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <intent-filter>
-                <data android:scheme="db-wwa2d00mk7jq09v" />
+                <data android:scheme="db-t2ygvrdlt5o8f3p" />
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <category android:name="android.intent.category.DEFAULT" />

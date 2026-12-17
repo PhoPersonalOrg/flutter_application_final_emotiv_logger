@@ -6,6 +6,9 @@ import 'package:flutter/foundation.dart';
 /// `DROPBOX_DEV_APP_KEY` / `DROPBOX_DEV_CLIENT_ID`. Release uses
 /// `DROPBOX_APP_KEY` / `DROPBOX_CLIENT_ID`.
 ///
+/// Both apps are App-folder scoped. Upload paths are relative to that
+/// folder, the same way for DEV and release.
+///
 /// The iOS URL scheme is `db-$(DROPBOX_APP_KEY)` from the matching xcconfig
 /// (Debug/Profile = dev key, Release = prod key). Those values must stay
 /// equal to the `.env` keys. Android registers both schemes.

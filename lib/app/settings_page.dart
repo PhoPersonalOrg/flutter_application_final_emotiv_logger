@@ -316,13 +316,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             TextField(
               controller: _dropboxRoot,
               enabled: linked,
-              decoration: InputDecoration(
-                labelText: kReleaseMode
-                    ? 'Dropbox folder (under App Folder)'
-                    : 'Dropbox folder (account root)',
-                helperText: kReleaseMode
-                    ? null
-                    : 'Dev app has full Dropbox access, so this folder is created at the account root.',
+              decoration: const InputDecoration(
+                labelText: 'Dropbox folder (under App Folder)',
                 hintText: 'EmotivSessions',
               ),
             ),

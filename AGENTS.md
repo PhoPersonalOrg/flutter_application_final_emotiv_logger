@@ -21,3 +21,4 @@
 - Custom app icon source: `EXTERNAL/icons/app-icon-black-headset.png` (Windows already; macOS/iOS aligned to the same asset).
 - Background disconnect alerts (when enabled) notify only if the headset stays disconnected >~3s while the app is backgrounded.
 - Vendored/local LSL support lives under `packages/liblsl`; XDF writing is implemented in-app rather than only via LabRecorder.
+- DEV and release Dropbox apps are both App-folder scoped (`DROPBOX_DEV_APP_KEY` / `DROPBOX_APP_KEY`). Upload paths are relative to the app folder on both; iOS Debug/Profile xcconfig and the Android dev URL scheme must match the DEV key.
