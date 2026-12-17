@@ -56,7 +56,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       if (mounted) {
         setState(
           () => _dropboxStatus =
-              'Not configured — rebuild with DROPBOX_APP_KEY (see README)',
+              'Not configured — rebuild with '
+              '${DropboxConfig.appKeyDefineName} (see README)',
         );
       }
       return;
@@ -315,8 +316,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             TextField(
               controller: _dropboxRoot,
               enabled: linked,
-              decoration: const InputDecoration(
-                labelText: 'Dropbox folder (under App Folder)',
+              decoration: InputDecoration(
+                labelText: kReleaseMode
+                    ? 'Dropbox folder (under App Folder)'
+                    : 'Dropbox folder (account root)',
+                helperText: kReleaseMode
+                    ? null
+                    : 'Dev app has full Dropbox access, so this folder is created at the account root.',
                 hintText: 'EmotivSessions',
               ),
             ),

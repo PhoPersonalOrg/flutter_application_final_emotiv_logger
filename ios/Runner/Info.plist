@@ -29,7 +29,7 @@
 			<string>dropbox</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>db-hte2dlrsjp174mz</string>
+				<string>db-$(DROPBOX_APP_KEY)</string>
 			</array>
 		</dict>
 	</array>

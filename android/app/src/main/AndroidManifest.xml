@@ -60,7 +60,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- Dropbox OAuth redirect. Replace YOUR_DROPBOX_APP_KEY with the App key. -->
+        <!-- Dropbox OAuth redirect. Debug/Profile uses the dev key; Release uses the prod key.
+             Both schemes are registered because Android has a single applicationId.
+             Keep these equal to DROPBOX_APP_KEY and DROPBOX_DEV_APP_KEY in .env. -->
         <activity
             android:name="com.dropbox.core.android.AuthActivity"
             android:configChanges="orientation|keyboard"
@@ -68,6 +70,12 @@
             android:launchMode="singleTask">
             <intent-filter>
                 <data android:scheme="db-hte2dlrsjp174mz" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <data android:scheme="db-wwa2d00mk7jq09v" />
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <category android:name="android.intent.category.DEFAULT" />

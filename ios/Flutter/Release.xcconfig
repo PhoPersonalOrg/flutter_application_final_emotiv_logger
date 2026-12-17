@@ -1,1 +1,5 @@
 #include "Generated.xcconfig"
+
+// Release install. Must match DROPBOX_APP_KEY in .env.
+// Callback scheme is db-$(DROPBOX_APP_KEY).
+DROPBOX_APP_KEY = hte2dlrsjp174mz

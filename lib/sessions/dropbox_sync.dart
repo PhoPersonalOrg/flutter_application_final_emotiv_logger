@@ -75,8 +75,8 @@ class DropboxSync {
     if (!DropboxConfig.isConfigured) {
       throw StateError(
         'Dropbox app key missing. Rebuild with '
-        '--dart-define=DROPBOX_APP_KEY=<key> and set db-<key> URL schemes '
-        '(see README).',
+        '--dart-define=${DropboxConfig.appKeyDefineName}=<key> and set the '
+        'db-<key> URL scheme (see README).',
       );
     }
   }
@@ -132,7 +132,7 @@ class DropboxSync {
     }
     throw StateError(
       'Dropbox authorization timed out. Confirm the db-<app-key> URL scheme '
-      'matches DROPBOX_APP_KEY and try Connect again.',
+      'matches ${DropboxConfig.appKeyDefineName} and try Connect again.',
     );
   }
 
@@ -437,7 +437,8 @@ class DropboxSync {
         return false;
       }
       if (!DropboxConfig.isConfigured) {
-        lastError = 'Dropbox not configured (missing DROPBOX_APP_KEY)';
+        lastError =
+            'Dropbox not configured (missing ${DropboxConfig.appKeyDefineName})';
         return false;
       }
     }

@@ -1,0 +1,5 @@
+#include "Generated.xcconfig"
+
+// Profile is the DEV install (scripts/run_dev.sh). Must match DROPBOX_DEV_APP_KEY in .env.
+// Callback scheme is db-$(DROPBOX_APP_KEY). Must differ from Release.
+DROPBOX_APP_KEY = wwa2d00mk7jq09v
