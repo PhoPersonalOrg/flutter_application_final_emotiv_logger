@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 
 import 'timeline_controller.dart';
@@ -10,12 +12,16 @@ class TrackHandle {
     required this.datasource,
     this.syncGroup = 'primary',
     this.height = 120,
+    this.collapsed = false,
+    this.color = const Color(0xFF546E7A),
   });
 
   final String id;
   final TrackDatasource datasource;
   final String syncGroup;
   double height;
+  bool collapsed;
+  Color color;
 }
 
 /// Registers tracks against a shared [TimelineController].
@@ -31,17 +37,14 @@ class TimelineTrackHost extends ChangeNotifier {
 
   List<TrackHandle> get tracks => List.unmodifiable(_tracks);
 
-  TrackHandle addTrack(
-    TrackDatasource datasource, {
-    String syncGroup = 'primary',
-    double height = 120,
-    bool adoptViewport = true,
-  }) {
+  TrackHandle addTrack(TrackDatasource datasource, {String syncGroup = 'primary', double height = 120, bool adoptViewport = true, bool collapsed = false, Color color = const Color(0xFF546E7A)}) {
     final handle = TrackHandle(
       id: datasource.id,
       datasource: datasource,
       syncGroup: syncGroup,
       height: height,
+      collapsed: collapsed,
+      color: color,
     );
     _tracks.add(handle);
     final range = datasource.totalRange;

@@ -14,10 +14,12 @@ class TrackPane extends StatefulWidget {
     required this.handle,
     required this.controller,
     this.enablePan = true,
+    this.onClose,
   });
 
   final TrackHandle handle;
   final TimelineController controller;
+  final VoidCallback? onClose;
 
   /// Horizontal drag pans the shared viewport. [TimelineView] turns this off
   /// and handles pan/pinch for the whole stack.
@@ -94,16 +96,29 @@ class _TrackPaneState extends State<TrackPane> {
           tStart: widget.controller.tStart,
           tDuration: widget.controller.duration,
         );
-    return Column(
+    return Container(
+      decoration: BoxDecoration(border: Border(left: BorderSide(color: widget.handle.color, width: 3))),
+      child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Text(
-            widget.handle.datasource.title,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: const Color(0xFFB0BEC5),
+          padding: const EdgeInsets.fromLTRB(8, 0, 0, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.handle.datasource.title,
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(color: const Color(0xFFB0BEC5)),
                 ),
+              ),
+              if (widget.onClose != null)
+                IconButton(
+                  tooltip: 'Close track',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close, size: 16, color: Color(0xFF90A4AE)),
+                ),
+            ],
           ),
         ),
         SizedBox(
@@ -122,6 +137,7 @@ class _TrackPaneState extends State<TrackPane> {
           ),
         ),
       ],
+    ),
     );
   }
 }

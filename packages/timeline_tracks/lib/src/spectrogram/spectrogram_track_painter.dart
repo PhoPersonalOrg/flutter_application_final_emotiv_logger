@@ -21,7 +21,7 @@ class SpectrogramDetailRenderer extends DetailRenderer {
   SpectrogramDetailRenderer({SpectrogramTrackConfig? config})
       : config = config ?? SpectrogramTrackConfig();
 
-  final SpectrogramTrackConfig config;
+  SpectrogramTrackConfig config;
 
   @override
   List<Object> paint(

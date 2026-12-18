@@ -34,13 +34,27 @@ Color qualityGradeColor(double value) {
   return kQualityGradeColors[g];
 }
 
+/// Continuous 0..8 contact quality: low red, mid yellow, high green.
+Color qualityContinuousColor(double value) {
+  if (value.isNaN || value < 0) return const Color(0xFF101318);
+  final t = (value / 8.0).clamp(0.0, 1.0);
+  const low = Color(0xFFE53935);
+  const mid = Color(0xFFFFEE58);
+  const high = Color(0xFF66BB6A);
+  if (t <= 0.5) return Color.lerp(low, mid, t / 0.5)!;
+  return Color.lerp(mid, high, (t - 0.5) / 0.5)!;
+}
+
 /// Heatmap of contact-quality grades, one row per channel.
 class QualityDetailRenderer extends DetailRenderer {
-  QualityDetailRenderer({this.backgroundColor = const Color(0xFF14181F), this.labelGutterWidth = 34, this.rightPad = 6});
+  QualityDetailRenderer({this.backgroundColor = const Color(0xFF14181F), this.labelGutterWidth = 34, this.rightPad = 6, this.colorForValue});
 
   final Color backgroundColor;
   final double labelGutterWidth;
   final double rightPad;
+
+  /// Null keeps the discrete 0..4 grade colors.
+  final Color Function(double value)? colorForValue;
 
   @override
   List<Object> paint(TrackPaintContext ctx, TrackInterval interval, Object? detail) {
@@ -68,7 +82,7 @@ class QualityDetailRenderer extends DetailRenderer {
         final x1 = ctx.timeToX(k + 1 < data.t.length ? data.t[k + 1] : data.t[k] + dt);
         canvas.drawRect(
           Rect.fromLTRB(x0, top, x1 < x0 + 1 ? x0 + 1 : x1, bot),
-          Paint()..color = qualityGradeColor(series[k]),
+          Paint()..color = (colorForValue ?? qualityGradeColor)(series[k]),
         );
       }
       textPainter.text = TextSpan(

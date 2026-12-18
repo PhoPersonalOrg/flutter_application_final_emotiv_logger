@@ -20,6 +20,8 @@ export 'src/motion/motion_track_config.dart';
 export 'src/motion/motion_track_datasource.dart';
 export 'src/motion/motion_track_painter.dart';
 
+export 'src/series/series_painters.dart';
+
 export 'src/quality/quality_track_datasource.dart';
 export 'src/quality/quality_track_painter.dart';
 

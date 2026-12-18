@@ -51,4 +51,16 @@ class EegTrackConfig {
   final List<Color> channelColors;
 
   bool isVisible(String channel) => true;
+
+  EegTrackConfig copyWith({double? maxPointsPerSecond, Color? backgroundColor, List<String>? preferredChannels}) {
+    return EegTrackConfig(
+      preferredChannels: preferredChannels ?? this.preferredChannels,
+      maxPointsPerSecond: maxPointsPerSecond ?? this.maxPointsPerSecond,
+      penWidth: penWidth,
+      labelGutterWidth: labelGutterWidth,
+      rightPad: rightPad,
+      backgroundColor: backgroundColor ?? this.backgroundColor,
+      channelColors: channelColors,
+    );
+  }
 }

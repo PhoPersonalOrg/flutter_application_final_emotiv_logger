@@ -18,6 +18,7 @@ class TimelineView extends StatelessWidget {
     this.showOverview = true,
     this.showDateTimeAxis = true,
     this.backgroundColor = const Color(0xFF0A0D12),
+    this.onCloseTrack,
   });
 
   final TimelineTrackHost host;
@@ -26,6 +27,9 @@ class TimelineView extends StatelessWidget {
   /// When false, the host app draws its own [DateTimeAxisBar].
   final bool showDateTimeAxis;
   final Color backgroundColor;
+
+  /// Removes a track from the host. Null hides the close button.
+  final void Function(String id)? onCloseTrack;
 
   TimelineController get controller => host.controller;
 
@@ -53,12 +57,14 @@ class TimelineView extends StatelessWidget {
                   child: ListView(
                     children: [
                       for (final handle in host.tracks)
-                        TrackPane(
-                          key: ValueKey(handle.id),
-                          handle: handle,
-                          controller: controller,
-                          enablePan: false,
-                        ),
+                        if (!handle.collapsed)
+                          TrackPane(
+                            key: ValueKey(handle.id),
+                            handle: handle,
+                            controller: controller,
+                            enablePan: false,
+                            onClose: onCloseTrack == null ? null : () => onCloseTrack!(handle.id),
+                          ),
                     ],
                   ),
                 ),
