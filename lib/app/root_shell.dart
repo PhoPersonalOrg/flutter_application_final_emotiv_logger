@@ -6,10 +6,11 @@ import '../sessions/background_transfer.dart';
 import 'background_transfer_banner.dart';
 import 'desktop_tray.dart';
 import 'home_page.dart';
+import 'pholog_page.dart';
 import 'providers.dart';
 import 'sessions_page.dart';
 
-/// Bottom-nav shell: Record (acquisition) | Sessions (library + transfer).
+/// Bottom-nav shell: Record (acquisition) | Log (notes and events) | Sessions.
 class RootShell extends ConsumerStatefulWidget {
   const RootShell({super.key});
 
@@ -36,7 +37,7 @@ class _RootShellState extends ConsumerState<RootShell> {
 
   void _select(int i) {
     setState(() => _index = i);
-    if (i == 1) {
+    if (i == 2) {
       ref.read(sessionListProvider.notifier).refresh();
     }
   }
@@ -78,6 +79,7 @@ class _RootShellState extends ConsumerState<RootShell> {
               index: _index,
               children: const [
                 HomePage(),
+                PhoLogPage(),
                 SessionsPage(),
               ],
             ),
@@ -92,6 +94,11 @@ class _RootShellState extends ConsumerState<RootShell> {
             icon: Icon(Icons.bluetooth_searching_outlined),
             selectedIcon: Icon(Icons.bluetooth_searching),
             label: 'Record',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.edit_note_outlined),
+            selectedIcon: Icon(Icons.edit_note),
+            label: 'Log',
           ),
           NavigationDestination(
             icon: Icon(Icons.folder_outlined),

@@ -10,6 +10,7 @@ import 'package:flutter_emotiv_logger/domain/acquisition_health.dart';
 import 'package:flutter_emotiv_logger/domain/samples.dart';
 import 'package:flutter_emotiv_logger/sinks/csv_sink.dart';
 import 'package:flutter_emotiv_logger/sinks/emotiv_lsl_outlet_meta.dart';
+import 'package:flutter_emotiv_logger/sinks/pholog_outlet_meta.dart';
 import 'package:flutter_emotiv_logger/sinks/sample_hub.dart';
 import 'package:flutter_emotiv_logger/sinks/xdf_sink.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -163,9 +164,9 @@ void main() {
       final path = '${tmp.path}/recording.xdf';
       final result = readXdfFile(path);
       expect(result.whereTag(XdfChunkTag.fileHeader), hasLength(1));
-      expect(result.whereTag(XdfChunkTag.streamHeader).length, 3);
+      expect(result.whereTag(XdfChunkTag.streamHeader).length, 5);
       expect(result.whereTag(XdfChunkTag.samples), isNotEmpty);
-      expect(result.whereTag(XdfChunkTag.streamFooter).length, 3);
+      expect(result.whereTag(XdfChunkTag.streamFooter).length, 5);
 
       final headers = result.whereTag(XdfChunkTag.streamHeader).toList();
       final eegXml = chunkXml(headers[0]);
@@ -315,7 +316,7 @@ void main() {
             isTrue,
           );
           final chunks = readXdfFile('${start.sessionPath}/recording.xdf');
-          expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 3);
+          expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 5);
           expect(chunks.whereTag(XdfChunkTag.streamFooter), isNotEmpty);
           final eegXml = chunkXml(
             chunks.whereTag(XdfChunkTag.streamHeader).first,
@@ -466,7 +467,7 @@ void main() {
 
         expect(File('$path/recording.xdf').existsSync(), isTrue);
         final chunks = readXdfFile('$path/recording.xdf');
-        expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 3);
+        expect(chunks.whereTag(XdfChunkTag.streamHeader).length, 5);
         final footer = chunkXml(
           chunks.whereTag(XdfChunkTag.streamFooter).first,
         );
@@ -496,4 +497,108 @@ void main() {
       expect(health.xdfPath, endsWith('recording.xdf'));
     },
   );
+
+  test('XdfSink writes TextLogger and EventBoard string samples', () async {
+    final tmp = await Directory.systemTemp.createTemp('xdf_markers_');
+    addTearDown(() => tmp.delete(recursive: true));
+
+    final hub = SampleHub(onHealth: (_) {});
+    final sink = XdfSink(hub: hub, onHealth: (_) {});
+    await _startXdf(
+      sink,
+      enabled: true,
+      sessionDir: tmp.path,
+      hostname: 'LabPhone',
+      motionRateHz: 0,
+    );
+
+    const note = 'hello, "note"';
+    const event = 'TASK_START|Start Task|2026-12-17T10:00:00';
+    const noteTs = 1700000000.5;
+    const eventTs = 1700000001.25;
+    sink.writeMarker(
+      stream: PhoLogMarkerStream.text,
+      timestampSeconds: noteTs,
+      message: note,
+    );
+    sink.writeMarker(
+      stream: PhoLogMarkerStream.event,
+      timestampSeconds: eventTs,
+      message: event,
+    );
+    await sink.stop();
+    await hub.dispose();
+
+    final result = readXdfFile('${tmp.path}/recording.xdf');
+    final headers = result.whereTag(XdfChunkTag.streamHeader).toList();
+    expect(headers.length, 4);
+
+    final textHeader = headers.singleWhere(
+      (chunk) => chunkXml(chunk).contains('<name>TextLogger</name>'),
+    );
+    final eventHeader = headers.singleWhere(
+      (chunk) => chunkXml(chunk).contains('<name>EventBoard</name>'),
+    );
+    final textXml = chunkXml(textHeader);
+    final eventXml = chunkXml(eventHeader);
+
+    expect(textXml, contains('<type>Markers</type>'));
+    expect(textXml, contains('<channel_format>string</channel_format>'));
+    expect(textXml, contains('<nominal_srate>0</nominal_srate>'));
+    expect(textXml, contains('<source_id>textlogger_001</source_id>'));
+    expect(textXml, contains('<manufacturer>PhoLogToLabStreamingLayer</manufacturer>'));
+    expect(textXml, contains('<version>2.1</version>'));
+    expect(textXml, contains('<phopylslhelper>'));
+    expect(textXml, contains('<version>1.0.3</version>'));
+    expect(textXml, contains('<hostname>LabPhone</hostname>'));
+
+    expect(eventXml, contains('<type>Markers</type>'));
+    expect(eventXml, contains('<channel_format>string</channel_format>'));
+    expect(eventXml, contains('<source_id>eventboard_001</source_id>'));
+    expect(eventXml, contains('EventBoard button events'));
+
+    final textSample = result
+        .whereTag(XdfChunkTag.samples)
+        .singleWhere((chunk) => chunk.streamId == textHeader.streamId);
+    final eventSample = result
+        .whereTag(XdfChunkTag.samples)
+        .singleWhere((chunk) => chunk.streamId == eventHeader.streamId);
+    expect(_decodeStringSample(textSample.content), (noteTs, note));
+    expect(_decodeStringSample(eventSample.content), (eventTs, event));
+
+    final textFooter = chunkXml(
+      result
+          .whereTag(XdfChunkTag.streamFooter)
+          .singleWhere((chunk) => chunk.streamId == textHeader.streamId),
+    );
+    expect(textFooter, contains('<sample_count>1</sample_count>'));
+  });
+}
+
+(double, String) _decodeStringSample(Uint8List content) {
+  var offset = 0;
+  if (content[offset] != 4) {
+    throw FormatException('expected fixlen sample count, got ${content[offset]}');
+  }
+  offset += 5;
+  if (content[offset] != 8) {
+    throw FormatException('expected explicit timestamp');
+  }
+  final timestamp = ByteData.sublistView(content, offset + 1, offset + 9)
+      .getFloat64(0, Endian.little);
+  offset += 9;
+  final width = content[offset];
+  late final int length;
+  if (width == 1) {
+    length = content[offset + 1];
+    offset += 2;
+  } else if (width == 4) {
+    length = ByteData.sublistView(content, offset + 1, offset + 5)
+        .getUint32(0, Endian.little);
+    offset += 5;
+  } else {
+    throw FormatException('unexpected string length width $width');
+  }
+  final message = utf8.decode(content.sublist(offset, offset + length));
+  return (timestamp, message);
 }

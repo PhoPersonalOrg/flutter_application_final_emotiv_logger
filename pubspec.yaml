@@ -87,6 +87,7 @@ flutter:
   assets:
     - shorebird.yaml
     - assets/emotiv_epoc_x_head_layout.svg
+    - assets/eventboard_config.json
     - assets/tray_icon.png
     - assets/tray_icon.ico
     - assets/tray_status_recording.png

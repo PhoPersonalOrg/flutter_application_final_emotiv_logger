@@ -195,6 +195,13 @@ void main() {
         ),
       ),
     );
+    csv.noteMarkerSessionClock(10);
+    csv.appendLiveLog('2026-12-17 10:00:00', 'hello, "note"');
+    csv.appendEvent(
+      timestamp: '2026-12-17 10:00:00.000000 AM',
+      lslTime: 12.5,
+      message: 'TASK_START|Start Task|2026-12-17T10:00:00',
+    );
 
     await csv.flush();
     await csv.stop();
@@ -232,6 +239,20 @@ void main() {
       startsWith('wall_ms,mono_us,counter,overall_cq,battery_pct,qAF3,'),
     );
     expect(cqLines[1], startsWith('5000,1000,255,82,74,4,4,2,1,'));
+
+    final liveLines =
+        await File('${start.sessionPath}/live_log.csv').readAsLines();
+    expect(liveLines, [
+      'Timestamp,Message',
+      '2026-12-17 10:00:00,"hello, ""note"""',
+    ]);
+    final eventLines =
+        await File('${start.sessionPath}/events.csv').readAsLines();
+    expect(eventLines.first, 'Timestamp,LSL_Time,LSL_Time_Offset,Message');
+    expect(
+      eventLines[1],
+      '2026-12-17 10:00:00.000000 AM,12.5,2.5,TASK_START|Start Task|2026-12-17T10:00:00',
+    );
   });
 
   test('CsvSink start/stop/start rotates into a second session folder', () async {

@@ -14,6 +14,7 @@ import '../domain/acquisition_health.dart';
 import '../domain/acquisition_state.dart';
 import '../domain/ble_uuids.dart';
 import '../domain/samples.dart';
+import '../pholog/pholog_controller.dart';
 import '../sessions/dropbox_sync.dart';
 import '../sessions/live_session_sync.dart';
 import '../sessions/server_bookmark.dart';
@@ -44,6 +45,7 @@ class AcquisitionSession {
     _csv = CsvSink(hub: _hub);
     _xdf = XdfSink(hub: _hub, onHealth: _mutateHealth);
     _lsl = LslSink(hub: _hub, onHealth: _mutateHealth);
+    _pholog = PhoLogController(csv: _csv, xdf: _xdf);
     _network = NetworkSink(hub: _hub, onHealth: _mutateAndPublishHealth);
     _liveSync =
         liveSync ??
@@ -70,7 +72,11 @@ class AcquisitionSession {
   late final CsvSink _csv;
   late final XdfSink _xdf;
   late final LslSink _lsl;
+  late final PhoLogController _pholog;
   late final NetworkSink _network;
+
+  /// Text notes and EventBoard taps (LSL outlets, session XDF, CSV logs).
+  PhoLogController get pholog => _pholog;
 
   /// Scan-only listeners (`scanResults`). Never holds link/notify subs.
   final _scanSubs = SessionSubscriptions();
@@ -187,21 +193,24 @@ class AcquisitionSession {
           _device != null &&
           (prev.lslEnabled != settings.lslEnabled ||
               prev.hostname.trim() != settings.hostname.trim())) {
-        unawaited(
-          _lsl
-              .start(
-                enabled: settings.lslEnabled,
-                keyBytes: _identity?.keyBytes,
-                btKeyHex: _identity?.btKeyHex ?? '',
-                headsetConfig: _headsetConfig,
-                isV4: _identity?.sessionKey.isV4 ?? _headsetConfig.isV4,
-                headbandPosition: settings.headbandPosition,
-                hostname: settings.hostname,
-                eegRateHz: _headsetConfig.eegRateHz.toDouble(),
-                motionRateHz: _headsetConfig.memsRateHz.toDouble(),
-              )
-              .then((_) => _refreshStreamingHealth()),
-        );
+        unawaited(() async {
+          await _lsl.start(
+            enabled: settings.lslEnabled,
+            keyBytes: _identity?.keyBytes,
+            btKeyHex: _identity?.btKeyHex ?? '',
+            headsetConfig: _headsetConfig,
+            isV4: _identity?.sessionKey.isV4 ?? _headsetConfig.isV4,
+            headbandPosition: settings.headbandPosition,
+            hostname: settings.hostname,
+            eegRateHz: _headsetConfig.eegRateHz.toDouble(),
+            motionRateHz: _headsetConfig.memsRateHz.toDouble(),
+          );
+          await _pholog.startOutlets(
+            enabled: AcquisitionFeatureFlags.lsl && settings.lslEnabled,
+            hostname: settings.hostname,
+          );
+          _refreshStreamingHealth();
+        }());
       }
     }
   }
@@ -410,6 +419,7 @@ class AcquisitionSession {
           negotiatedMtu: _negotiatedMtu,
         );
         sessionPath = csvStart.sessionPath;
+        _pholog.noteSessionOpened();
         _mutateHealth(
           (h) => h.copyWith(
             csvSessionPath: csvStart.sessionPath,
@@ -507,6 +517,7 @@ class AcquisitionSession {
     await _liveSync.dispose();
     await _decode.dispose();
     await _hub.dispose();
+    _pholog.dispose();
     await _stateController.close();
   }
 
@@ -716,6 +727,7 @@ class AcquisitionSession {
           )
           .timeout(const Duration(seconds: 8));
       sessionPath = csvStart.sessionPath;
+      _pholog.noteSessionOpened();
       _mutateHealth(
         (h) => h.copyWith(
           csvSessionPath: csvStart.sessionPath,
@@ -824,14 +836,24 @@ class AcquisitionSession {
           eegRateHz: _headsetConfig.eegRateHz.toDouble(),
           motionRateHz: _headsetConfig.memsRateHz.toDouble(),
         );
+        await _pholog.startOutlets(
+          enabled: AcquisitionFeatureFlags.lsl && _settings.lslEnabled,
+          hostname: _settings.hostname,
+        );
         if (!_isEpochCurrent(epoch)) {
           try {
             await _lsl.stop();
+          } catch (_) {}
+          try {
+            await _pholog.stopOutlets();
           } catch (_) {}
         }
       }());
     } else {
       unawaited(_lsl.start(enabled: false));
+      unawaited(
+        _pholog.startOutlets(enabled: false, hostname: _settings.hostname),
+      );
     }
     unawaited(
       _network.configure(
@@ -1729,6 +1751,9 @@ class AcquisitionSession {
       try {
         await _lsl.stop().timeout(const Duration(seconds: 3));
       } catch (_) {}
+      try {
+        await _pholog.stopOutlets().timeout(const Duration(seconds: 3));
+      } catch (_) {}
     }());
     try {
       await _network.stop().timeout(const Duration(seconds: 2));
@@ -1792,6 +1817,9 @@ class AcquisitionSession {
     unawaited(_liveSync.stop(timeout: const Duration(seconds: 60)));
     try {
       await _lsl.stop();
+    } catch (_) {}
+    try {
+      await _pholog.stopOutlets();
     } catch (_) {}
     try {
       await _network.stop();

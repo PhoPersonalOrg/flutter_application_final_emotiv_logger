@@ -1,0 +1,142 @@
+{
+  "eventboard_config": {
+    "title": "Event Board",
+    "buttons": [
+      {
+        "id": "button_1_1",
+        "row": 1,
+        "col": 1,
+        "text": "Start Task",
+        "event_name": "TASK_START",
+        "color": "#4CAF50",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_1_2",
+        "row": 1,
+        "col": 2,
+        "text": "Pause",
+        "event_name": "TASK_PAUSE",
+        "color": "#FF9800",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_1_3",
+        "row": 1,
+        "col": 3,
+        "text": "Resume",
+        "event_name": "TASK_RESUME",
+        "color": "#2196F3",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_1_4",
+        "row": 1,
+        "col": 4,
+        "text": "Stop Task",
+        "event_name": "TASK_STOP",
+        "color": "#F44336",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_1_5",
+        "row": 1,
+        "col": 5,
+        "text": "Error",
+        "event_name": "ERROR_OCCURRED",
+        "color": "#9C27B0",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_2_1",
+        "row": 2,
+        "col": 1,
+        "text": "Focus Mode",
+        "event_name": "FOCUS_MODE",
+        "color": "#607D8B",
+        "type": "toggleable"
+      },
+      {
+        "id": "button_2_2",
+        "row": 2,
+        "col": 2,
+        "text": "Distracted",
+        "event_name": "DISTRACTED",
+        "color": "#FF5722",
+        "type": "toggleable"
+      },
+      {
+        "id": "button_2_3",
+        "row": 2,
+        "col": 3,
+        "text": "Memory Lapse",
+        "event_name": "MEMORY_LAPSE",
+        "color": "#9C27B0",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_2_4",
+        "row": 2,
+        "col": 4,
+        "text": "Confused",
+        "event_name": "CONFUSED",
+        "color": "#795548",
+        "type": "toggleable"
+      },
+      {
+        "id": "button_2_5",
+        "row": 2,
+        "col": 5,
+        "text": "Break Time",
+        "event_name": "BREAK_TIME",
+        "color": "#4CAF50",
+        "type": "toggleable"
+      },
+      {
+        "id": "button_3_1",
+        "row": 3,
+        "col": 1,
+        "text": "Response A",
+        "event_name": "RESPONSE_A",
+        "color": "#795548",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_3_2",
+        "row": 3,
+        "col": 2,
+        "text": "Response B",
+        "event_name": "RESPONSE_B",
+        "color": "#795548",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_3_3",
+        "row": 3,
+        "col": 3,
+        "text": "Food",
+        "event_name": "Food",
+        "color": "#795548",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_3_4",
+        "row": 3,
+        "col": 4,
+        "text": "Dose 0.5+",
+        "event_name": "DOSE_AMPH_15mg",
+        "color": "#e9a91e",
+        "type": "instantaneous"
+      },
+      {
+        "id": "button_3_5",
+        "row": 3,
+        "col": 5,
+        "text": "Dose 1.0+",
+        "event_name": "DOSE_AMPH_30mg",
+        "color": "#e9a91e",
+        "type": "instantaneous"
+      }
+    ]
+  }
+}

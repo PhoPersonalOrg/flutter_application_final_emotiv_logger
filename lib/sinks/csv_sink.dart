@@ -11,6 +11,7 @@ import '../decode/crypto_codec.dart';
 import '../decode/device_identity.dart';
 import '../decode/headset_config.dart';
 import '../domain/samples.dart';
+import '../pholog/pholog_messages.dart';
 import 'recorder_identity.dart';
 import 'sample_hub.dart';
 
@@ -28,7 +29,7 @@ class CsvSessionStart {
 }
 
 /// Session-directory CSV/raw writer (`session.json`, `eeg.csv`, `motion.csv`,
-/// `cq.csv`, `raw.csv`) with ordered flush on teardown.
+/// `cq.csv`, `raw.csv`, `live_log.csv`, `events.csv`) with ordered flush on teardown.
 class CsvSink {
   CsvSink({required this.hub});
 
@@ -39,6 +40,8 @@ class CsvSink {
   IOSink? _motion;
   IOSink? _cq;
   IOSink? _raw;
+  RandomAccessFile? _liveLog;
+  RandomAccessFile? _events;
   Timer? _flushTimer;
   StreamSubscription? _sub;
 
@@ -46,6 +49,10 @@ class CsvSink {
   /// old or closed session directory.
   int _sessionEpoch = 0;
   bool _closed = true;
+
+  /// LSL clock captured when the session folder opens. events.csv offsets
+  /// are relative to this value.
+  double? _markerSessionLsl;
 
   /// Set after the pre-close snapshot so an in-flight flush cannot pull
   /// samples that belong to the next session.
@@ -208,6 +215,16 @@ class CsvSink {
     _raw = File('${sessionDir.path}/raw.csv').openWrite();
     _raw!.writeln('wall_ms,mono_us,kind,char_uuid,bytes');
 
+    _liveLog = _openMarkerCsv(
+      '${sessionDir.path}/live_log.csv',
+      'Timestamp,Message',
+    );
+    _events = _openMarkerCsv(
+      '${sessionDir.path}/events.csv',
+      'Timestamp,LSL_Time,LSL_Time_Offset,Message',
+    );
+    _markerSessionLsl = null;
+
     _flushTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_closed) unawaited(flush());
     });
@@ -219,6 +236,64 @@ class CsvSink {
       unawaited(_fillGpsInBackground(epoch: epoch, sessionDir: sessionDir));
     }
     return sessionDir.path;
+  }
+
+  RandomAccessFile _openMarkerCsv(String path, String header) {
+    final file = File(path).openSync(mode: FileMode.write);
+    file.writeStringSync('$header\n');
+    file.flushSync();
+    return file;
+  }
+
+  /// Sets the zero point for events.csv `LSL_Time_Offset`.
+  void noteMarkerSessionClock(double lslClock) {
+    if (_closed || _events == null) return;
+    _markerSessionLsl = lslClock;
+  }
+
+  /// Appends one log-history row. No-op when no session file is open.
+  void appendLiveLog(String timestamp, String message) {
+    _appendMarkerRow(_liveLog, [timestamp, message]);
+  }
+
+  /// Appends one marker sample row. No-op when no session file is open.
+  void appendEvent({
+    required String timestamp,
+    required double lslTime,
+    required String message,
+  }) {
+    if (_closed || _events == null) return;
+    _markerSessionLsl ??= lslTime;
+    final offset = lslTime - _markerSessionLsl!;
+    _appendMarkerRow(_events, [
+      timestamp,
+      lslTime.toString(),
+      offset.toString(),
+      message,
+    ]);
+  }
+
+  void _appendMarkerRow(RandomAccessFile? file, List<String> fields) {
+    if (_closed || file == null) return;
+    try {
+      file.writeStringSync('${csvRow(fields)}\n');
+      file.flushSync();
+    } catch (_) {}
+  }
+
+  void _closeMarkerFiles() {
+    for (final file in [_liveLog, _events]) {
+      if (file == null) continue;
+      try {
+        file.flushSync();
+      } catch (_) {}
+      try {
+        file.closeSync();
+      } catch (_) {}
+    }
+    _liveLog = null;
+    _events = null;
+    _markerSessionLsl = null;
   }
 
   /// Patches [session.json] after Streaming is already up.
@@ -333,6 +408,7 @@ class CsvSink {
     _sessionEpoch++;
     _flushTimer?.cancel();
     _flushTimer = null;
+    _closeMarkerFiles();
     // Snapshot everything already queued, then refuse further drains so
     // samples that arrive during close stay in the hub for the next session.
     _drainUntilEmpty();

@@ -10,6 +10,7 @@ import '../domain/acquisition_health.dart';
 import '../domain/samples.dart';
 import 'emotiv_lsl_outlet_meta.dart';
 import 'lsl_sink.dart';
+import 'pholog_outlet_meta.dart';
 import 'sample_hub.dart';
 
 /// LabRecorder timing constants (engine SHOULD parity).
@@ -34,10 +35,14 @@ class XdfSink {
   int? _eegId;
   int? _qualityId;
   int? _motionId;
+  int? _textId;
+  int? _eventId;
 
   TimestampCompressor? _eegTs;
   TimestampCompressor? _qualityTs;
   TimestampCompressor? _motionTs;
+  TimestampCompressor? _textTs;
+  TimestampCompressor? _eventTs;
 
   double? _eegFirst;
   double? _eegLast;
@@ -48,10 +53,18 @@ class XdfSink {
   double? _motionFirst;
   double? _motionLast;
   int _motionCount = 0;
+  double? _textFirst;
+  double? _textLast;
+  int _textCount = 0;
+  double? _eventFirst;
+  double? _eventLast;
+  int _eventCount = 0;
 
   final _eegOffsets = <(double, double)>[];
   final _qualityOffsets = <(double, double)>[];
   final _motionOffsets = <(double, double)>[];
+  final _textOffsets = <(double, double)>[];
+  final _eventOffsets = <(double, double)>[];
 
   String? _path;
 
@@ -109,6 +122,8 @@ class XdfSink {
       _eegId = 1;
       _qualityId = 2;
       _motionId = effectiveMotionHz > 0 ? 3 : null;
+      _textId = (_motionId ?? _qualityId!) + 1;
+      _eventId = _textId! + 1;
 
       final sync = StreamStartSync.capture();
       final ctx = EmotivLslOutletContext(
@@ -143,12 +158,28 @@ class XdfSink {
           EmotivLslOutletXml.buildMotionInfoXml(ctx),
         );
       }
+      writer.writeStreamHeader(
+        _textId!,
+        PhoLogOutletXml.buildTextInfoXml(
+          hostname: effectiveHostname,
+          sync: sync,
+        ),
+      );
+      writer.writeStreamHeader(
+        _eventId!,
+        PhoLogOutletXml.buildEventInfoXml(
+          hostname: effectiveHostname,
+          sync: sync,
+        ),
+      );
 
       _eegTs = TimestampCompressor(nominalSrate: effectiveEegHz);
       _qualityTs = TimestampCompressor(nominalSrate: effectiveEegHz);
       _motionTs = effectiveMotionHz > 0
           ? TimestampCompressor(nominalSrate: effectiveMotionHz)
           : null;
+      _textTs = TimestampCompressor(nominalSrate: 0);
+      _eventTs = TimestampCompressor(nominalSrate: 0);
 
       _active = true;
       _sub = hub.xdfAvailable.listen((_) => _drain());
@@ -267,6 +298,55 @@ class XdfSink {
     return eegBatch.isNotEmpty || motionBatch.isNotEmpty;
   }
 
+  /// Appends one irregular string sample onto TextLogger or EventBoard.
+  ///
+  /// [timestampSeconds] uses the same epoch-second clock as EEG `receiveMonoUs`.
+  /// No-op when the writer is closed. Samples taken before the file opens are
+  /// not queued.
+  void writeMarker({
+    required PhoLogMarkerStream stream,
+    required double timestampSeconds,
+    required String message,
+  }) {
+    if (!_active || _writer == null) return;
+    final isText = stream == PhoLogMarkerStream.text;
+    final id = isText ? _textId : _eventId;
+    final compressor = isText ? _textTs : _eventTs;
+    if (id == null || compressor == null) return;
+    final encoded = compressor.compress(timestampSeconds);
+    _writer!.writeDataChunkString(
+      streamId: id,
+      timestamps: [encoded],
+      samples: [
+        [message],
+      ],
+      channelCount: 1,
+    );
+    _noteStats(
+      encoded: encoded,
+      compressor: compressor,
+      setFirst: (v) {
+        if (isText) {
+          _textFirst ??= v;
+        } else {
+          _eventFirst ??= v;
+        }
+      },
+      setLast: (v) {
+        if (isText) {
+          _textLast = v;
+        } else {
+          _eventLast = v;
+        }
+      },
+    );
+    if (isText) {
+      _textCount++;
+    } else {
+      _eventCount++;
+    }
+  }
+
   void _noteStats({
     required double encoded,
     required TimestampCompressor compressor,
@@ -295,6 +375,14 @@ class XdfSink {
     if (_motionId != null) {
       writer.writeStreamOffset(_motionId!, now: now, offset: offset);
       _motionOffsets.add((collection, offset));
+    }
+    if (_textId != null) {
+      writer.writeStreamOffset(_textId!, now: now, offset: offset);
+      _textOffsets.add((collection, offset));
+    }
+    if (_eventId != null) {
+      writer.writeStreamOffset(_eventId!, now: now, offset: offset);
+      _eventOffsets.add((collection, offset));
     }
   }
 
@@ -358,6 +446,28 @@ class XdfSink {
             ),
           );
         }
+        if (_textId != null) {
+          writer.writeStreamFooter(
+            _textId!,
+            buildStreamFooterXml(
+              firstTimestamp: _textFirst ?? 0,
+              lastTimestamp: _textLast ?? 0,
+              sampleCount: _textCount,
+              clockOffsets: List.of(_textOffsets),
+            ),
+          );
+        }
+        if (_eventId != null) {
+          writer.writeStreamFooter(
+            _eventId!,
+            buildStreamFooterXml(
+              firstTimestamp: _eventFirst ?? 0,
+              lastTimestamp: _eventLast ?? 0,
+              sampleCount: _eventCount,
+              clockOffsets: List.of(_eventOffsets),
+            ),
+          );
+        }
       } catch (_) {}
       try {
         writer.close();
@@ -391,15 +501,19 @@ class XdfSink {
 
   void _resetState() {
     _writer = null;
-    _eegId = _qualityId = _motionId = null;
-    _eegTs = _qualityTs = _motionTs = null;
+    _eegId = _qualityId = _motionId = _textId = _eventId = null;
+    _eegTs = _qualityTs = _motionTs = _textTs = _eventTs = null;
     _eegFirst = _eegLast = null;
     _qualityFirst = _qualityLast = null;
     _motionFirst = _motionLast = null;
-    _eegCount = _qualityCount = _motionCount = 0;
+    _textFirst = _textLast = null;
+    _eventFirst = _eventLast = null;
+    _eegCount = _qualityCount = _motionCount = _textCount = _eventCount = 0;
     _eegOffsets.clear();
     _qualityOffsets.clear();
     _motionOffsets.clear();
+    _textOffsets.clear();
+    _eventOffsets.clear();
     _path = null;
   }
 }
